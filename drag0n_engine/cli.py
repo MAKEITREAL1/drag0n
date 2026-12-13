@@ -293,6 +293,61 @@ def version() -> None:
     console.print(f"drag0n {__version__}")
 
 
+@main.command("cve")
+@click.argument("product")
+@click.argument("product_version")
+@click.option("--vendor", default=None, help="CPE vendor (e.g. apache). Inferred for common products; override when unknown.")
+@click.option("--cpe", default=None, help="Explicit CPE 2.3 string; overrides product/version/vendor inference.")
+@click.option("--run-dir", "run_dir_opt", default=None, help="Write findings into this run dir (else a fresh runs/<id>).")
+def cve(product: str, product_version: str, vendor, cpe, run_dir_opt) -> None:
+    """Correlate a service PRODUCT PRODUCT_VERSION against grype's OFFLINE DB.
+
+    Sends nothing to any target: it synthesizes a CPE from the fingerprint you
+    already have (a banner, an error-page footer, a prior scan) and lists the
+    CVEs known for that version as *candidate* findings. A version match shows
+    the version is known-vulnerable, NOT that the target is exploitable —
+    applicability depends on configuration and is never auto-validated.
+
+    Example:  drag0n cve tomcat 9.0.91
+    """
+    from drag0n_engine.adapters import cve_match
+    try:
+        findings = cve_match.match(
+            product, product_version, vendor=vendor, cpe=cpe,
+            on_event=lambda m: console.print(f"[dim]{m}[/]"),
+        )
+    except RuntimeError as e:
+        err.print(f"[bold red]{e}[/]")
+        sys.exit(3)
+
+    runs_root = Path(os.getenv("DRAG0N_RUNS_ROOT", str(Path(__file__).resolve().parent.parent / "runs")))
+    if run_dir_opt:
+        run_dir = Path(run_dir_opt)
+        run_id = run_dir.name
+    else:
+        run_id = uuid.uuid4().hex[:12]
+        run_dir = runs_root / run_id
+    (run_dir / "findings").mkdir(parents=True, exist_ok=True)
+    store = FindingStore(run_dir=run_dir)
+    for f in findings:
+        f.run_id = run_id
+        store.add(f)
+    store.close()
+
+    counts: dict = {}
+    for f in findings:
+        counts[f.severity] = counts.get(f.severity, 0) + 1
+    summary = ", ".join(f"{counts[s]} {s}" for s in
+                        ("critical", "high", "medium", "low", "informational") if counts.get(s))
+    console.print(
+        f"\n[bold]{len(findings)} known CVE(s)[/] for {product} {product_version} "
+        f"[dim](candidate — version-based, not validated)[/]"
+        + (f"\n  {summary}" if summary else "")
+    )
+    console.print(f"[dim]findings written to {run_dir}[/]")
+    console.print(f"[green]Report:[/] drag0n report --run-dir {run_dir} --lang en --report cve-report.md")
+
+
 @main.command("init")
 @click.option("--name", default=None,
               help="Engagement name (default: '<current directory> engagement').")
