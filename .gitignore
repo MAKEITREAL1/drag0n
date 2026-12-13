@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# drag0n runtime / engagement artifacts — never commit
+runs/
+drag0n_run_artifacts/
+*.db
+*.sarif
+scope.yaml
+scope.json
+config/answer-key*.json
+!config/answer-key*.template.json
+
+# OS / editor junk
+*:Zone.Identifier
+.DS_Store
+
+# dev artifact
+asset-graph.json

@@ -1,0 +1,15 @@
+drag0n
+Copyright 2026 Galal Mohammed and Ezzaldeen Alshalafi
+
+This product includes software developed by Galal Mohammed and
+Ezzaldeen Alshalafi, licensed under the Apache License, Version 2.0.
+
+drag0n orchestrates third-party security tools as separate programs,
+invoked over the command line; each retains its own license and is not
+redistributed as part of this Work. The bundled SAST ruleset at
+drag0n_engine/adapters/rules/semgrep-baseline.yml consists of rules
+authored for drag0n and is licensed under Apache-2.0 with the rest of
+this Work.
+
+See CREDITS.md for design-inspiration attributions and the list of
+orchestrated tools and their licenses.

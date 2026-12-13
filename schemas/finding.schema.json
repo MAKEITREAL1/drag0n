@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cyber-ops.local/schemas/finding.schema.json",
+  "title": "Finding — unified lifecycle status + audit evidence",
+  "type": "object",
+  "required": ["id", "title", "status", "severity", "class", "evidence", "description"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[A-Fa-f0-9]{12}$|^[A-Z0-9_-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["candidate", "validated", "killed", "downgraded", "chain_required"] },
+    "severity": { "type": "string", "enum": ["critical", "high", "medium", "low", "informational", "none"] },
+    "class": { "type": "string", "description": "Bug class: IDOR, JWT, SSRF, DOM-XSS, file-upload, SQLi, auth-bypass, redirect-oauth" },
+    "evidence": {
+      "type": "array",
+      "minItems": 0,
+      "items": { "type": "string", "description": "audit.jsonl evidence ID of a reproducible request/response pair" }
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "poc": { "type": "string", "description": "Reproducible PoC steps / request" },
+    "killed_reason": { "type": "string" },
+    "qa_status": { "type": "string", "enum": ["pending", "pass", "fail"] },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "validation_mode": { "anyOf": [{ "type": "string", "enum": ["human", "autopilot"] }, { "type": "null" }] },
+    "target": { "type": ["string", "null"] },
+    "source_tool": { "type": ["string", "null"] },
+    "cwe": { "type": ["string", "null"] },
+    "verified_by": { "type": ["string", "null"] },
+    "remediation": { "type": ["string", "null"] },
+    "created_at": { "type": ["number", "null"], "minimum": 0 },
+    "run_id": { "type": ["string", "null"] },
+    "report_evidence": { "type": ["object", "null"], "description": "Adapter's full evidence dict (file/line/rule/type/snippet/cwes/references/cvss) carried for report rendering. The runner ignores it; the report path restores it so file:line, rule grouping and config/hardening classification survive the findings/*.json round-trip." }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "validated" } } },
+      "then": { "properties": { "evidence": { "minItems": 1 }, "poc": { "type": "string", "minLength": 1 } }, "required": ["poc"] }
+    }
+  ],
+  "additionalProperties": false
+}

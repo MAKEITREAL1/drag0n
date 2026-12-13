@@ -1,0 +1,33 @@
+{
+  "findings": [
+    {
+      "rule_id": "RCE-eval-injection",
+      "title": "Use of eval() on untrusted input",
+      "severity": "high",
+      "confidence_score": 9,
+      "file_path": "app.py",
+      "description": "User input flows into eval() with no sanitization.",
+      "analysis": "request body reaches handle() and is passed to eval() unsanitized, leading to remote code execution.",
+      "poc": "curl -X POST https://example.invalid/api -d q=__import__os.systemid",
+      "cwe_id": "CWE-95",
+      "cwe_name": "Improper Neutralization of Directives in Dynamically Evaluated Code",
+      "discovered_at": "2026-11-27T14:00:00Z",
+      "location": {"start_line": 2, "end_line": 2, "start_column": 0, "end_column": 0}
+    },
+    {
+      "rule_id": "XSS-reflected",
+      "title": "Reflected XSS in template",
+      "severity": "high",
+      "confidence_score": 3,
+      "file_path": "templates/index.html",
+      "description": "Value is echoed but auto-escaped by the framework.",
+      "analysis": "value is echoed but auto-escaped by the framework, so risk is low.",
+      "poc": null,
+      "cwe_id": "CWE-79",
+      "cwe_name": "Improper Neutralization of Input During Web Page Generation",
+      "discovered_at": "2026-11-27T14:00:00Z"
+    }
+  ],
+  "summary": {"total_findings": 2},
+  "metadata": {"tool": "Vulnhuntr", "version": "1.2.2", "total_findings": 2}
+}

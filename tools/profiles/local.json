@@ -1,0 +1,7 @@
+{
+  "target": "http://localhost:3333",
+  "in_scope": ["localhost", "127.0.0.1"],
+  "environment": "local-sandbox",
+  "rate_limit": "100/second",
+  "cvss_version": "4.0"
+}

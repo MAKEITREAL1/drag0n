@@ -1,0 +1,919 @@
+"""drag0n command-line entrypoint (Phase 0).
+
+What works now:
+  drag0n version
+  drag0n doctor                 - check config & optional deps
+  drag0n scope show             - print the loaded engagement scope
+  drag0n scope check TARGET...  - the Phase 0 acceptance test (in/out of scope)
+  drag0n scan TARGET            - enforces scope, then runs the scanners
+  drag0n scan TARGET --exploit  - Phase 5a mock active-exploitation boundary
+  drag0n exploit-proxy          - loopback scope-enforcing egress proxy
+
+Everything that could touch a target goes through Scope.check() first. Active
+exploitation is additionally gated by the ActionBroker; Phase 5a ships only an
+inert mock agent (no real attacking tool is connected).
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import os
+import uuid
+import ipaddress
+import urllib.request
+from pathlib import Path
+from typing import Optional
+from datetime import datetime, timezone
+
+import click
+import yaml
+from rich.console import Console
+from rich.table import Table
+
+from . import __version__
+from .exploit.audit import AUDIT_FILENAME
+from .exploit.broker import exploitation_mode
+from .exploit.confirmation import confirm_findings
+from .exploit.executor import HttpExecutor
+from .exploit.operator import LLMUnavailable, Operator
+from .findings import FindingStore
+from .orchestrator.supervisor import supervise
+from .report.report import build_report, write_report
+from .report.html import build_html, write_html
+from .report.sarif import write_sarif
+from .router import Router, RouterConfig
+from .scope import Scope, ScopeError, looks_like_path
+from .verify import verify_findings
+
+console = Console()
+err = Console(stderr=True)
+
+
+def _load_scope(path: str) -> Scope:
+    try:
+        return Scope.load(path)
+    except ScopeError as e:
+        err.print(f"[bold red]Scope error:[/] {e}")
+        sys.exit(2)
+
+
+def _scope_template_path() -> Path:
+    """Locate the bundled scope.example.yaml template.
+
+    In a source checkout it lives at the repo root (next to the drag0n
+    package). When installed as a package it ships as package data at
+    drag0n/scope.example.yaml.
+    """
+    root = Path(__file__).resolve().parent.parent / "scope.example.yaml"
+    if root.exists():
+        return root
+    try:
+        from importlib import resources as _resources
+
+        pkg_file = _resources.files("drag0n_engine").joinpath("scope.example.yaml")
+        # Traversable and Path both expose read_text() and is_file().
+        if pkg_file.is_file():
+            return pkg_file  # type: ignore[return-value]
+    except Exception:  # pragma: no cover - defensive
+        pass
+    return root
+
+
+def _report_operator_model(rc: RouterConfig) -> None:
+    """Report whether the operator model is reachable.
+
+    Offline: verify the local model endpoint is reachable, so we never
+    silently fall back to a cloud provider. Uses this module's ``urllib`` so
+    tests can patch ``drag0n.cli.urllib.request.urlopen``.
+
+    * When ``DRAG0N_OFFLINE_API_BASE`` is set, treat the base as an
+      OpenAI-compatible endpoint and probe ``GET {api_base}/models``; HTTP 200
+      means reachable. Do not label this "Ollama". A prefix-stripped configured
+      name that is absent from the listed models is a warning only (single-model
+      servers ignore the requested name); it never blocks.
+    * Otherwise probe the Ollama ``/api/tags`` endpoint and check the model is
+      pulled.
+    """
+    import json as _json
+
+    from .router import _strip_provider_prefix
+
+    model = rc.model_for("operator")
+    if rc.offline:
+        api_base = (
+            rc.offline_api_base or os.getenv("OLLAMA_HOST", "http://localhost:11434")
+        )
+        is_openai_compat = bool(rc.offline_api_base)
+        try:
+            if is_openai_compat:
+                url = f"{api_base}/models"
+            else:
+                url = f"{api_base}/api/tags"
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                if resp.status != 200:
+                    raise OSError(f"HTTP {resp.status}")
+                tags = _json.loads(resp.read())
+        except OSError as exc:
+            label = "model endpoint" if is_openai_compat else "Ollama"
+            console.print(
+                f"[red]FAIL[/]  operator model: {label} at {api_base} not "
+                f"reachable: {exc}"
+            )
+            console.print(
+                "[yellow]Offline mode: not falling back to a cloud provider. "
+                "Start the local model server and pull the model, or run online.[/]"
+            )
+            return
+        except Exception as exc:  # pragma: no cover - defensive
+            label = "model endpoint" if is_openai_compat else "Ollama"
+            console.print(
+                f"[red]FAIL[/]  operator model: could not query {label} at "
+                f"{api_base}: {exc}"
+            )
+            return
+        models_list = tags.get("models") or tags.get("data") or []
+        models = [m.get("id") or m.get("name", "") for m in models_list]
+        plain = _strip_provider_prefix(model)
+        if not models:
+            console.print(
+                f"[red]FAIL[/]  operator model: offline model endpoint at "
+                f"{api_base} returned no models; not falling back to a cloud "
+                "provider"
+            )
+            return
+        if is_openai_compat:
+            # OpenAI-compatible servers ignore the requested model name; any
+            # listed model means the endpoint works. A name mismatch is a
+            # warning, not a block.
+            if any(plain == m or plain == m.split(":")[0] for m in models):
+                console.print(f"[green]OK[/]  operator model: offline model {plain} installed")
+            else:
+                console.print(
+                    f"[yellow]WARNING[/]  operator model: offline endpoint "
+                    f"reachable ({len(models)} model(s)); model {plain} not "
+                    f"listed at {api_base} (warning only, not blocking)"
+                )
+        else:
+            if any(plain == m or plain == m.split(":")[0] for m in models):
+                console.print(f"[green]OK[/]  operator model: offline model {plain} installed")
+            else:
+                console.print(
+                    f"[red]FAIL[/]  operator model: offline model {plain} not "
+                    f"pulled (run: ollama pull {plain}); not falling back to a "
+                    "cloud provider"
+                )
+    else:
+        from .router import _PROVIDER_KEY_ENV
+        provider = model.split("/", 1)[0] if "/" in model else ""
+        env = _PROVIDER_KEY_ENV.get(provider)
+        if env and not os.getenv(env):
+            console.print(
+                f"[red]FAIL[/]  operator model: online model {model} needs "
+                f"{env}, but it is not set (set the key, or run offline)"
+            )
+        else:
+            console.print(
+                f"[green]OK[/]  operator model: online model {model} "
+                f"(reachability not probed without a call)"
+            )
+
+
+def _run_exploit_phase(target: str, sc: Scope, artifacts_dir: str, dry_run: bool,
+                       store: Optional[FindingStore] = None,
+                       run_id: Optional[str] = None,
+                       report_path: Optional[str] = None,
+                       html_path: Optional[str] = None,
+                       confirm_state_changing: bool = False,
+                       lang: str = "en") -> None:
+    """Phase 4a/5b: run confirmation on stored findings, then the operator loop.
+
+    Phase 4a: for each stored web finding, attempt a non-destructive
+    confirmation probe through the broker->executor path and attach
+    ``evidence["exploitation"]`` verdicts back onto the findings in the store.
+
+    Phase 5b: the operator (Router role ``operator``) proposes actions, the
+    Phase 5a ActionBroker allows/blocks each, and only broker-ALLOW actions
+    are executed by HttpExecutor. Nothing is executed in report-only mode.
+
+    Reports (MD + HTML) are written after confirmation + operator loop so the
+    per-finding exploitation verdicts are surfaced.  ``--report``/``--html``
+    paths are honored when given; otherwise reports are written under
+    ``artifacts_dir``.
+    """
+    if store is None:
+        store = FindingStore()
+
+    # ------------------------------------------------------------------ Phase 4a: confirmation
+    confirm_fn = None
+    if confirm_state_changing and sys.stdin.isatty():
+        confirm_fn = lambda prompt: click.confirm(prompt, default=False)
+    conf_result = confirm_findings(
+        store, sc, sc.exploitation, artifacts_dir,
+        dry_run=dry_run, cli_flag=True, run_id=run_id,
+        confirm_state_changing=confirm_state_changing,
+        confirm_fn=confirm_fn,
+        report=lambda m: console.print(m),
+    )
+
+    # ------------------------------------------------------------------ Phase 5b: operator loop
+    mode, reason = exploitation_mode(sc.exploitation, True)
+    console.print(f"[bold]Active exploitation:[/] {mode.value}"
+                  + (f" — {reason}" if reason else ""))
+    console.print("[dim]Phase 5b: operator loop; only broker-ALLOW actions execute.[/]")
+    router = Router(config=RouterConfig.from_env(), spend_cap_usd=sc.exploitation.spend_cap_usd)
+    # Check the operator model is reachable before starting the loop. In
+    # offline mode this refuses to silently fall back to a cloud provider.
+    ok, why = router.check_model("operator")
+    if not ok:
+        console.print(
+            f"[yellow]Operator loop skipped:[/] finding-confirmation phase "
+            f"completed; {why}"
+        )
+        sys.exit(2)
+    operator = Operator(
+        sc, sc.exploitation, router, artifacts_dir=artifacts_dir, store=store,
+        report=lambda message: console.print(message),
+    )
+    result = operator.run(target, dry_run=dry_run)
+
+    # A clean LLM-unavailability stop is reported by the operator as one line
+    # ([exploit] LLM unavailable: ... — stopping) with no traceback. End the
+    # phase with a non-zero exit so the caller knows exploitation did not run.
+    if result.stopped_reason and "LLM unavailable" in result.stopped_reason:
+        sys.exit(1)
+
+    console.print(
+        f"[dim]exploit: {len(result.executed)} execution(s), "
+        f"{len(result.findings)} finding(s), {len(result.decisions)} decision(s); "
+        f"audit -> {os.path.join(artifacts_dir, AUDIT_FILENAME)}[/]"
+    )
+    console.print(
+        f"[dim]confirmation: {conf_result.confirmed} confirmed, "
+        f"{conf_result.not_confirmed} not_confirmed, "
+        f"{conf_result.inconclusive} inconclusive (mode={conf_result.mode.value})[/]"
+    )
+
+    # ------------------------------------------------------------------ reports
+    # Write reports after confirmation so exploitation verdicts are surfaced.
+    if run_id is not None:
+        for f in store.all():
+            if f.run_id == run_id:
+                # Ensure updated findings (with exploitation verdicts) are stored.
+                store.add(f)
+
+        if report_path:
+            md = build_report(run_id, store, sc, artifacts_dir=artifacts_dir, lang=lang)
+            written = write_report(md, report_path)
+            console.print(f"[green]Report written[/] -> {written}")
+        else:
+            md = build_report(run_id, store, sc, artifacts_dir=artifacts_dir, lang=lang)
+            written = write_report(md, os.path.join(artifacts_dir, "report.md"))
+            console.print(f"[green]Report written[/] -> {written}")
+
+        if html_path:
+            html_doc = build_html(run_id, store, sc, artifacts_dir=artifacts_dir, lang=lang)
+            written = write_html(html_doc, html_path)
+            console.print(f"[green]HTML report written[/] -> {written}")
+        else:
+            html_doc = build_html(run_id, store, sc, artifacts_dir=artifacts_dir, lang=lang)
+            written = write_html(html_doc, os.path.join(artifacts_dir, "report.html"))
+            console.print(f"[green]HTML report written[/] -> {written}")
+
+
+@click.group(help="drag0n — test your own projects, help others test theirs.")
+@click.version_option(__version__, prog_name="drag0n")
+def main() -> None:
+    pass
+
+
+@main.command()
+def version() -> None:
+    """Print the drag0n version."""
+    console.print(f"drag0n {__version__}")
+
+
+@main.command("init")
+@click.option("--name", default=None,
+              help="Engagement name (default: '<current directory> engagement').")
+@click.option("--authorized-by", default=None,
+              help="Person authorizing this engagement (required to pass the scope gate).")
+@click.option("--target", "targets", multiple=True, default=None,
+              help="Target to put in scope (repeatable). Auto-classified: "
+                   "filesystem paths go to repo_paths, IP/CIDR to ip_ranges, "
+                   "image: refs to images, anything else to domains.")
+@click.option("--force", is_flag=True, default=False,
+              help="Overwrite an existing scope.yaml.")
+def init(name: str | None, authorized_by: str | None, targets: tuple[str, ...],
+         force: bool) -> None:
+    """Scaffold a scope.yaml in the current directory.
+
+    drag0n refuses to run without a valid scope file. This command copies the
+    bundled scope.example.yaml into ./scope.yaml, fills in the engagement name,
+    authorization, and targets you provide, and sets ``authorized: true`` so the
+    scaffolded file passes the scope gate.
+
+    Use:
+
+        drag0n init --name "My project" --authorized-by "You" --target example.invalid
+
+    Then edit scope.yaml to confirm your targets and run:
+
+        drag0n scan <target>
+    """
+    out = Path.cwd() / "scope.yaml"
+    if out.exists() and not force:
+        err.print(f"[red]Refusing to overwrite[/] {out}: scope.yaml already exists.")
+        err.print("Re-run with --force to overwrite, or edit the existing file.")
+        sys.exit(1)
+
+    template = _scope_template_path()
+    try:
+        data = yaml.safe_load(template.read_text()) or {}
+    except FileNotFoundError:
+        err.print(f"[red]Cannot scaffold:[/] scope template not found at {template}")
+        sys.exit(2)
+    except yaml.YAMLError as exc:  # pragma: no cover - defensive
+        err.print(f"[red]Cannot scaffold:[/] bad template {template}: {exc}")
+        sys.exit(2)
+
+    if not name:
+        name = f"{Path.cwd().name} engagement"
+    data["engagement"] = name
+    data["authorized"] = True
+
+    if not authorized_by:
+        if sys.stdin.isatty():
+            authorized_by = click.prompt(
+                "Authorized by (person taking responsibility)", type=str
+            )
+        else:
+            err.print("[red]--authorized-by is required[/] (non-interactive run).")
+            err.print("Provide it with --authorized-by, or run interactively so "
+                      "drag0n can prompt.")
+            sys.exit(2)
+    data["authorized_by"] = str(authorized_by).strip()
+    if not data["authorized_by"]:
+        err.print("[red]--authorized-by must not be empty.[/]")
+        sys.exit(2)
+    data["authorized_date"] = data.get("authorized_date") or ""
+
+    # When --target is given, classify each value into the correct bucket and
+    # replace the template's example target values (the user should confirm
+    # their real targets in scope.yaml). Without --target, keep the template
+    # defaults so the scaffold is still a valid, complete scope file.
+    if targets:
+        tgt: dict[str, list[str]] = {}
+        for value in targets:
+            if looks_like_path(value):
+                bucket = tgt.setdefault("repo_paths", [])
+                if value not in bucket:
+                    bucket.append(value)
+            elif value.startswith("image:"):
+                ref = value[len("image:"):]
+                bucket = tgt.setdefault("images", [])
+                if ref not in bucket:
+                    bucket.append(ref)
+            else:
+                try:
+                    ipaddress.ip_network(value, strict=False)
+                    bucket = tgt.setdefault("ip_ranges", [])
+                    if value not in bucket:
+                        bucket.append(value)
+                except ValueError:
+                    bucket = tgt.setdefault("domains", [])
+                    if value not in bucket:
+                        bucket.append(value)
+    else:
+        tgt = data.setdefault("targets", {}) or {}
+    data["targets"] = tgt
+
+    out.write_text(yaml.safe_dump(data, sort_keys=False, default_flow_style=False))
+    console.print(f"[green]Wrote[/] {out}")
+    console.print("[dim]Edit scope.yaml to confirm your targets, then: drag0n scan <target>[/]")
+
+
+@main.command()
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+def doctor(scope_path: str) -> None:
+    """Sanity-check the environment before a run."""
+    console.print("[bold]drag0n doctor[/]\n")
+
+    # Scope
+    sc = None   # stays None when no scope file exists (fresh install) — doctor
+                # must still run, so anything below guards on `sc`.
+    try:
+        sc = Scope.load(scope_path)
+        console.print(f"[green]OK[/]  scope file: {sc.source_file}")
+        console.print(f"      engagement: {sc.engagement}  (authorized by {sc.authorized_by})")
+    except ScopeError as e:
+        console.print(f"[yellow]..[/]  scope: {e}")
+
+    # Model router config
+    rc = RouterConfig.from_env()
+    mode = "offline (Ollama)" if rc.offline else "online"
+    console.print(f"[green]OK[/]  model mode: {mode}")
+    _report_operator_model(rc)
+
+    # Optional deps
+    for mod, why in [("litellm", "model router"), ("yaml", "scope parsing")]:
+        try:
+            __import__(mod)
+            console.print(f"[green]OK[/]  {mod} ({why})")
+        except ImportError:
+            console.print(f"[yellow]..[/]  {mod} missing ({why})")
+
+    # Container scanners (Phase 3)
+    from drag0n_engine.adapters import grype, syft, trivy
+    for name, mod in [("trivy", trivy), ("grype", grype), ("syft", syft)]:
+        if mod.is_available():
+            db = ""
+            if name == "trivy":
+                db = "db cached" if mod.db_present() else "db missing"
+            elif name == "grype":
+                status = mod.db_status()
+                if status and status.get("valid"):
+                    db = f"db cached (built {status.get('built', 'unknown')[:10]})"
+                elif status:
+                    max_age = sc.limits.grype_max_db_age_days if sc else 5  # 5 = ScopeLimits default
+                    db = f"db expired (built {status.get('built', 'unknown')[:10]}, max age {max_age} days)"
+                else:
+                    db = "db missing"
+            console.print(f"[green]OK[/]  {name} binary present ({db})")
+        else:
+            console.print(f"[yellow]..[/]  {name} binary missing")
+
+    # Web scanners (Phase 2a/2b)
+    from drag0n_engine.adapters import httpx as _httpx
+    if _httpx.is_available():
+        console.print("[green]OK[/]  httpx binary present")
+    else:
+        console.print("[yellow]..[/]  httpx binary missing")
+
+    from drag0n_engine.adapters import naabu as _naabu
+    if _naabu.is_available():
+        console.print("[green]OK[/]  naabu binary present")
+    else:
+        console.print("[yellow]..[/]  naabu binary missing")
+
+    # Ollama / offline API base status
+    if rc.offline:
+        api_base = os.getenv("DRAG0N_OFFLINE_API_BASE") or os.getenv("OLLAMA_HOST", "http://localhost:11434")
+        try:
+            resp = urllib.request.urlopen(f"{api_base}/api/tags", timeout=5)
+            import json as _json
+            tags = _json.loads(resp.read())
+            models = [m.get("name", "") for m in tags.get("models", [])]
+            offline_model = os.getenv("DRAG0N_OFFLINE_MODEL", "")
+            if offline_model.startswith("ollama/"):
+                offline_model = offline_model[len("ollama/"):]
+            if offline_model and offline_model in models:
+                console.print(f"[green]OK[/]  Offline API base {api_base} (model {offline_model} installed)")
+            elif offline_model:
+                console.print(f"[yellow]..[/]  Offline API base {api_base} but model {offline_model} not installed")
+            else:
+                console.print(f"[yellow]..[/]  Offline API base {api_base} (no DRAG0N_OFFLINE_MODEL set)")
+        except Exception:
+            console.print(f"[yellow]..[/]  Offline API base {api_base} not reachable")
+
+
+@main.group()
+def scope() -> None:
+    """Inspect and test the engagement scope."""
+
+
+@scope.command("show")
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+def scope_show(scope_path: str) -> None:
+    """Print the loaded scope."""
+    sc = _load_scope(scope_path)
+    console.print(f"[bold]{sc.engagement}[/] — authorized by {sc.authorized_by}\n")
+    console.print("domains:        " + (", ".join(sc.domains) or "(none)"))
+    console.print(f"  subdomains:   {sc.allow_subdomains}")
+    console.print("ip_ranges:      " + (", ".join(sc.ip_ranges) or "(none)"))
+    console.print("repo_paths:     " + (", ".join(sc.repo_paths) or "(none)"))
+    console.print(
+        f"limits:         destructive={sc.limits.allow_destructive}  "
+        f"spend_cap=${sc.limits.spend_cap_usd}  rate={sc.limits.rate_limit_per_host}/s"
+    )
+
+
+@scope.command("check")
+@click.argument("targets", nargs=-1, required=True)
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+def scope_check(targets: tuple[str, ...], scope_path: str) -> None:
+    """Report whether each TARGET is in scope. (Phase 0 acceptance test.)"""
+    sc = _load_scope(scope_path)
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("target")
+    table.add_column("verdict")
+    table.add_column("reason")
+    any_out = False
+    for t in targets:
+        ok, reason = sc.check(t)
+        if ok:
+            table.add_row(t, "[green]IN SCOPE[/]", reason)
+        else:
+            any_out = True
+            table.add_row(t, "[red]REFUSED[/]", reason)
+    console.print(table)
+    sys.exit(1 if any_out else 0)
+
+
+_SEV_ORDER = {"critical": 4, "high": 3, "medium": 2, "low": 1, "informational": 0}
+_SEV_STYLE = {
+    "critical": "bold red", "high": "red", "medium": "yellow",
+    "low": "cyan", "informational": "dim",
+}
+
+
+@main.command()
+@click.argument("target")
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+@click.option("--db", "db_path", default="drag0n_run.db", show_default=True,
+              help="SQLite file to store findings in.")
+@click.option("--severity", default=None,
+              help="nuclei severity filter, e.g. medium,high,critical.")
+@click.option("--tags", default=None, help="nuclei template tags, e.g. cve,exposure.")
+@click.option("--config", "sg_config", default="baseline", show_default=True,
+              help="semgrep ruleset for code targets: 'baseline' (drag0n's bundled "
+                   "offline rules), 'auto' (semgrep registry, needs network), or a "
+                   "ruleset name / local path.")
+@click.option("--deep", is_flag=True, default=False,
+              help="Add heavier LLM-driven tools (vulnhuntr) for Python code. "
+                   "Billable: these spend on their own LLM, outside drag0n's cap.")
+@click.option("--sbom", "sbom_path", default=None,
+              help="Also write a CycloneDX SBOM artifact to this path (image targets only).")
+@click.option("--min-confidence", default=0.0, type=float, show_default=True,
+              help="Hide findings below this confidence (0.0-1.0) from the "
+                   "table and SARIF. They remain in the database.")
+@click.option("--verify", is_flag=True, default=False,
+              help="Enable LLM verification (Phase 4b). Uses the Router "
+                   "verifier role; billable — spends against --spend-cap.")
+@click.option("--spend-cap", default=10.0, type=float, show_default=True,
+              help="LLM spend cap in USD for the verifier (Phase 4b). "
+                   "Effective cap = min(scope.limits.spend_cap_usd, --spend-cap).")
+@click.option("--sarif", "sarif_path", default=None,
+              help="Write findings as SARIF 2.1 to this path.")
+@click.option("--report", "report_path", default=None,
+              help="Write a human-readable Markdown run report to this path. "
+                   "If the path ends in .pdf and a renderer (pandoc/weasyprint/"
+                   "typst) is installed, emit a PDF; otherwise write a .md next "
+                   "to it and print a note.")
+@click.option("--html", "html_path", default=None,
+              help="Write a self-contained HTML run report to this path. "
+                   "Inline CSS only, no external resources — opens fully offline.")
+@click.option("--lang", "lang", type=click.Choice(["en", "ar"]), default="en",
+              show_default=True,
+              help="Report language. 'ar' renders an Arabic (right-to-left) "
+                   "report from the same facts; identifiers stay verbatim.")
+@click.option("--exploit", is_flag=True, default=False,
+              help="Run drag0n's gated autonomous operator loop (interlock + "
+                   "HITL + audit). Requires scope.exploitation.allow_exploitation "
+                   "AND exploitation.authorized_by AND --exploit; otherwise "
+                   "everything is blocked and logged (report-only).")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="With --exploit: show broker decisions only; execute nothing.")
+@click.option("--confirm-state-changing", is_flag=True, default=False,
+              help="With --exploit: additionally attempt non-destructive "
+                   "state-changing confirmation probes (e.g. POST) for web "
+                   "findings whose evidence indicates a state-changing "
+                   "endpoint. Requires scope.exploitation.allow_state_changing "
+                   "to be true; every such probe requires explicit per-action "
+                   "HITL approval and destructive actions are always blocked. "
+                   "Without this flag, --exploit stays read-only (Phase 4a).")
+@click.option("--artifacts-dir", default="drag0n_run_artifacts", show_default=True,
+              help="Directory for the append-only exploit audit JSONL.")
+@click.option("--run-dir", "run_dir_opt", default=None,
+              help="Runner run directory (runs/<name>) to write findings + ledger "
+                   "into. Default: inferred from --scope when it sits inside a "
+                   "runner run (a scope.json next to state.json), else a new "
+                   "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+    """Scan TARGET.
+
+    TARGET is a URL/host (naabu port scan + httpx probe + nuclei), a local
+    repo path (semgrep [+vulnhuntr with --deep]), or a container image
+    (trivy/grype/syft via ``image:`` ref). Enforces the scope gate before any
+    scanner runs.
+    """
+    sc = _load_scope(scope_path)
+    ok, reason = sc.check(target)
+    if not ok:
+        err.print(f"[bold red]REFUSED[/] '{target}': {reason}")
+        err.print("drag0n will not act on a target outside scope.yaml.")
+        sys.exit(1)
+    console.print(f"[green]IN SCOPE[/] '{target}' — {reason}\n")
+
+    # Print grype DB build date if available (always shown per AGENTS.md Rule 9).
+    from drag0n_engine.adapters import grype as _grype_mod
+    _gs = _grype_mod.db_status()
+    if _gs:
+        built = _gs.get("built", "unknown")
+        valid = _gs.get("valid", False)
+        max_age = sc.limits.grype_max_db_age_days
+        if valid:
+            db_status_msg = f"grype DB built {built[:10]}"
+        else:
+            db_status_msg = f"grype DB built {built[:10]} (EXPIRED, max age {max_age} days)"
+        console.print(f"[dim]{db_status_msg}[/]")
+
+    # Findings + ledger go into the cyber-ops RUNNER's run dir so the runner's
+    # gates and the dual-graph see what the scan produced, and evidence IDs link
+    # from that run's audit.jsonl. Resolve which run dir:
+    #   1. explicit --run-dir wins;
+    #   2. else if --scope is a scope.json inside an existing runner run (a dir
+    #      that also holds state.json), write INTO that run — this is the real
+    #      engagement flow (runner init my-run → scope_proxy --audit
+    #      runs/my-run/audit.jsonl → drag0n scan --scope runs/my-run/scope.json);
+    #   3. else mint a fresh runs/<run_id> under the runner root.
+    # Without (2), the scan wrote to an orphaned random run dir with no audit.jsonl,
+    # so wire_findings linked 0 and the runner's RECON gate stayed empty (agy C).
+    runs_root = Path(os.getenv("DRAG0N_RUNS_ROOT", str(Path(__file__).resolve().parent.parent / "runs")))
+    scope_parent = Path(scope_path).resolve().parent
+    if run_dir_opt:
+        run_dir = Path(run_dir_opt)
+        run_id = run_dir.name
+    elif (scope_parent / "state.json").exists():
+        run_dir = scope_parent
+        run_id = run_dir.name
+    else:
+        run_id = uuid.uuid4().hex[:12]
+        run_dir = runs_root / run_id
+    artifacts_dir_base = artifacts_dir  # save base before joining (exploit audit, reports)
+    # Per-run artifacts dir (reports + exploit audit) honors --artifacts-dir.
+    artifacts_dir = os.path.join(artifacts_dir, run_id)
+    (run_dir / "findings").mkdir(parents=True, exist_ok=True)
+    store = FindingStore(db_path, run_dir=run_dir)
+
+    tool_opts = {
+        "nuclei": {k: v for k, v in (("severity", severity), ("tags", tags)) if v},
+        "semgrep": {"config": sg_config},
+    }
+    if sbom_path:
+        tool_opts["syft"] = {"sbom_path": sbom_path}
+    scan_status: dict = {}
+    try:
+        findings, tool_errors = supervise(
+            target, sc, tool_opts=tool_opts, deep=deep, sbom=bool(sbom_path),
+            artifacts_dir=artifacts_dir,
+            on_event=lambda m: console.print(f"[dim]{m}[/]"),
+            status=scan_status,
+        )
+    except ScopeError as e:
+        err.print(f"[bold red]{e}[/]")
+        sys.exit(1)
+    except FileNotFoundError as e:
+        err.print(f"[bold red]Tool not installed:[/] {e}")
+        sys.exit(3)
+
+    # Persist scan coverage to the run dir NOW, before any later step can exit,
+    # so that a later `drag0n report --run-dir` can disclose which scanners ran
+    # or errored. Without this, an incomplete scan (e.g. semgrep missing) would
+    # read as complete in the run-dir report. (honest-verification invariant.)
+    from .report.model import write_scan_status
+    write_scan_status(run_dir, target=target, scan_status=scan_status)
+
+    # Wire findings into the runner's run dir: stamp each with the REAL
+    # audit.jsonl evidence IDs for its host, and record discovered endpoints in
+    # ledger.json (so the RECON gate + dual-graph see them). Deterministic,
+    # run-dir only, never fabricates an evidence ID. (agy U1 blocker C.)
+    from .ledger import wire_findings
+    _wire = wire_findings(run_dir, findings)
+    console.print(
+        f"[dim]ledger: linked evidence to {_wire['linked']} finding(s), "
+        f"recorded {_wire['endpoints_added']} endpoint(s)[/]"
+    )
+
+    # L4 verification pipeline: normalize confidence, dedup, redact secrets,
+    # optionally LLM-verify via Router role="verifier".
+    # Effective spend cap = min(scope limit, --spend-cap).
+    eff_spend_cap = min(sc.limits.spend_cap_usd, spend_cap)
+    router = Router(config=RouterConfig.from_env(), spend_cap_usd=eff_spend_cap) if verify else None
+    if verify and router is not None:
+        # Pre-flight: refuse to verify if the verifier model isn't reachable
+        # (offline), so we never silently fall back to a cloud provider or
+        # report all-uncertain as if verification ran. Mirrors the --exploit
+        # pre-flight check for the operator model.
+        ok, why = router.check_model("verifier")
+        if not ok:
+            console.print("[red]VERIFICATION SKIPPED[/]")
+            console.print(f"[red]  verifier model: {why}[/]")
+            console.print(
+                "[yellow]Offline mode: not falling back to a cloud provider. "
+                "Start the local model server and pull the model, or run online.[/]"
+            )
+            console.print("[red]No findings were LLM-verified.[/]")
+            sys.exit(2)
+    findings, vinfo = verify_findings(
+        findings, min_confidence=min_confidence,
+        router=router, verify=verify,
+        severity_threshold="medium",
+        spend_cap_usd=eff_spend_cap,
+    )
+
+    # Get grype DB build date for SARIF run properties.
+    grype_db_built = None
+    from drag0n_engine.adapters import grype as _grype_mod
+    _gs = _grype_mod.db_status()
+    if _gs:
+        grype_db_built = _gs.get("built")
+
+    # Assign run_id to all findings
+    for f in findings:
+        f.run_id = run_id
+
+    # Store verified findings.
+    for f in findings:
+        store.add(f)
+
+    # --exploit: confirm stored findings, then run the operator loop; write
+    # reports (with exploitation verdicts) from within _run_exploit_phase.
+    if exploit:
+        # Use base artifacts_dir (un-joined) so audit log lands at expected
+        # top-level path: <base>/artifacts/exploit_audit.jsonl
+        _run_exploit_phase(target, sc, artifacts_dir_base, dry_run,
+                           store=store, run_id=run_id,
+                           report_path=report_path, html_path=html_path,
+                           confirm_state_changing=confirm_state_changing, lang=lang)
+        store.close()
+        return
+
+    # Write the human-readable run report if requested.
+    if report_path:
+        md = build_report(run_id, store, sc, artifacts_dir=artifacts_dir, lang=lang)
+        written = write_report(md, report_path)
+        console.print(f"[green]Report written[/] -> {written}")
+
+    if html_path:
+        html_doc = build_html(run_id, store, sc, artifacts_dir=artifacts_dir, lang=lang)
+        written = write_html(html_doc, html_path)
+        console.print(f"[green]HTML report written[/] -> {written}")
+
+    if tool_errors:
+        err.print("[bold red]PARTIAL FAILURE[/] some scanners errored:")
+        for e in tool_errors:
+            err.print(f"  [red]·[/] {e}")
+        # Still write SARIF (with invocations marking failures) before exiting.
+        if sarif_path:
+            write_sarif(findings, sarif_path, tool_errors=tool_errors,
+                        hidden_count=vinfo["hidden_count"],
+                        grype_db_built=grype_db_built,
+                        grype_max_db_age_days=sc.limits.grype_max_db_age_days,
+                        verified_count=vinfo.get("verified_count", 0),
+                        total_eligible=vinfo.get("total_eligible", 0),
+                        verifier_counts=vinfo.get("counts", {}))
+            console.print(f"\n[green]SARIF written[/] -> {sarif_path}")
+        if verify:
+            counts = vinfo.get("counts", {"true_positive": 0, "false_positive": 0, "uncertain": 0, "invalid": 0})
+            err.print(f"[dim]verifier: {vinfo.get('verified_count', 0)} of "
+                      f"{vinfo['total_eligible']} finding(s)"
+                      f"{' (spend cap reached)' if vinfo['verified_count'] < vinfo['total_eligible'] else ''}[/]")
+        run_count = sum(1 for f in store.all() if f.run_id == run_id)
+        err.print(f"[dim]stored {run_count} finding(s) in {db_path} "
+                  f"(run_id={run_id})[/]")
+        store.close()
+        sys.exit(4)
+
+    if not findings:
+        console.print("\n[green]No findings.[/]")
+    else:
+        findings.sort(key=lambda f: _SEV_ORDER.get(f.severity, 0), reverse=True)
+        table = Table(show_header=True, header_style="bold", title=f"{len(findings)} finding(s)")
+        table.add_column("severity")
+        table.add_column("title")
+        table.add_column("where", overflow="fold")
+        table.add_column("tool")
+        for f in findings:
+            style = _SEV_STYLE.get(f.severity, "")
+            where = f.evidence.get("matched_at") or f.evidence.get("file") or f.target
+            table.add_row(f"[{style}]{f.severity}[/]", f.title, str(where), f.source_tool)
+        console.print(table)
+
+    verify_failed = False
+    if verify:
+        counts = vinfo.get("counts", {"true_positive": 0, "false_positive": 0, "uncertain": 0, "invalid": 0, "errored": 0})
+        errored = counts.get("errored", 0)
+        err.print(f"[dim]verifier: {vinfo.get('verified_count', 0)} judged -> "
+                  f"{counts['true_positive']} true_positive, "
+                  f"{counts['false_positive']} false_positive, "
+                  f"{counts['uncertain']} uncertain, "
+                  f"{counts.get('invalid', 0)} invalid, "
+                  f"{errored} errored[/]")
+        if errored:
+            err.print(f"[bold red]VERIFICATION ERRORS[/] — {errored} of "
+                      f"{vinfo.get('total_eligible', 0)} finding(s) could not be "
+                      f"verified (model unavailable/errored).")
+        if vinfo.get("total_eligible", 0) > 0 and vinfo.get("verified_count", 0) == 0:
+            err.print("[bold red]VERIFICATION FAILED[/] — no findings were "
+                      "actually verified; treat these results as UNVERIFIED, not "
+                      "as reviewed.")
+            verify_failed = True
+
+    if sarif_path:
+        write_sarif(findings, sarif_path, tool_errors=tool_errors,
+                    hidden_count=vinfo["hidden_count"],
+                    grype_db_built=grype_db_built,
+                    grype_max_db_age_days=sc.limits.grype_max_db_age_days,
+                    verified_count=vinfo.get("verified_count", 0),
+                    total_eligible=vinfo.get("total_eligible", 0),
+                    verifier_counts=vinfo.get("counts", {}))
+        console.print(f"\n[green]SARIF written[/] -> {sarif_path}")
+
+    run_count = sum(1 for f in store.all() if f.run_id == run_id)
+    console.print(f"[dim]stored {run_count} finding(s) in {db_path} "
+                  f"(run_id={run_id})[/]")
+    store.close()
+
+    # Findings are stored and reported, but if verification was requested and
+    # nothing could actually be verified, exit non-zero so a caller/CI never
+    # mistakes an unverified run for a verified one.
+    if verify_failed:
+        sys.exit(2)
+
+
+@main.command("report")
+@click.option("--run-dir", "run_dir", required=True,
+              help="Runner run directory (runs/<name>) to build the report from.")
+@click.option("--lang", type=click.Choice(["en", "ar"]), default="en", show_default=True,
+              help="Report language ('ar' = right-to-left Arabic).")
+@click.option("--report", "report_path", default=None,
+              help="Write the Markdown report to this path.")
+@click.option("--html", "html_path", default=None,
+              help="Write the self-contained HTML report to this path.")
+@click.option("--engagement", default=None,
+              help="Engagement name override (else from scope.json / run name).")
+def report_cmd(run_dir, lang, report_path, html_path, engagement):
+    """Render a bilingual (en|ar) report for an existing runner run directory.
+
+    Reads findings/*.json + scope.json from the run dir (no re-scan). With no
+    --report/--html, writes both report.<lang>.md and report.<lang>.html into
+    the run dir. The runner JSON store is thinner than a full drag0n scan
+    (proof-gated essentials, not full adapter evidence)."""
+    from .report.model import extract_model_from_run_dir
+    from .report.report import render_markdown, write_report
+    from .report.html import render_html, write_html
+    model = extract_model_from_run_dir(run_dir, engagement=engagement)
+    if not report_path and not html_path:
+        report_path = os.path.join(run_dir, f"report.{lang}.md")
+        html_path = os.path.join(run_dir, f"report.{lang}.html")
+    if report_path:
+        write_report(render_markdown(model, lang), report_path)
+        console.print(f"[green]Report written[/] -> {report_path}")
+    if html_path:
+        write_html(render_html(model, lang), html_path)
+        console.print(f"[green]HTML report written[/] -> {html_path}")
+    console.print(f"[dim]{model.total} finding(s) from {run_dir} (lang={lang})[/]")
+
+
+@main.command("tui")
+@click.option("--runs-dir", "runs_dir", default="runs", show_default=True,
+              help="Directory of run folders to browse.")
+def tui_cmd(runs_dir: str) -> None:
+    """Browse engagement runs in a terminal viewer (read-only, offline).
+
+    Reuses the report model so the TUI matches the Markdown/HTML reports.
+    Needs textual (pip install textual)."""
+    from .tui import run_tui
+    run_tui(runs_dir)
+
+
+@main.command("exploit-proxy")
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+@click.option("--host", default="127.0.0.1", show_default=True,
+              help="Loopback bind address (remote binds are refused).")
+@click.option("--port", default=8899, type=int, show_default=True,
+              help="Local proxy port.")
+def exploit_proxy_cmd(scope_path: str, host: str, port: int) -> None:
+    """Start the loopback scope-enforcing egress proxy (no exploitation).
+
+    Pin future exploit agents to this proxy; it refuses non-scoped hosts even
+    if an action somehow bypasses the ActionBroker.
+    """
+    from .exploit.egress_proxy import ScopeProxy
+
+    sc = _load_scope(scope_path)
+    try:
+        proxy = ScopeProxy(sc, host=host, port=port)
+    except (ValueError, OSError) as e:
+        err.print(f"[bold red]Cannot start egress proxy:[/] {e}")
+        sys.exit(3)
+    console.print(f"[green]Egress proxy[/] on http://{host}:{proxy.port} "
+                  f"— scope: {sc.source_file}")
+    console.print("[dim]Press Ctrl-C to stop. Set HTTP_PROXY/HTTPS_PROXY in the "
+                  "agent container and block direct egress.[/]")
+    try:
+        proxy.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        proxy.stop()
+
+
+if __name__ == "__main__":
+    main()

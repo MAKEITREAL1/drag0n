@@ -1,0 +1,413 @@
+"""U4: per-language presentation strings for the report.
+
+ONE fact model (model.py) is rendered through these strings into English or
+Arabic. English values are byte-for-byte the strings the report always used, so
+the English report is unchanged. Arabic values are a first-draft MSA projection.
+
+TRANSLATION POLICY (deliberate):
+  * Technical identifiers are NEVER here — CVE/CWE ids, rule ids, tool names,
+    URLs, HTTP methods, finding ids, payloads, numbers, and tool-provided
+    remediation live in the facts and render verbatim in every language.
+  * Here we translate only: section headings, field labels, the severity /
+    status / verdict / mode words, our generated fallback remediation, and
+    boilerplate. Vulnerability titles stay verbatim (they are tool output).
+
+>>> ARABIC REVIEW NEEDED: the "ar" strings below are a first draft in Modern
+    Standard Arabic. They are isolated here on purpose — edit wording freely
+    without touching any logic. A native speaker (you) should review before
+    release, especially the remediation sentences.
+"""
+from __future__ import annotations
+
+# Text direction per language — used by the HTML renderer (U4b) for dir=/lang=.
+DIRECTION = {"en": "ltr", "ar": "rtl"}
+
+# Closed-enum display words. English maps to the raw key (byte-identity); Arabic
+# maps to a word. Render falls back to the raw key for any unmapped value.
+SEVERITY_AR = {
+    "critical": "حرجة", "high": "عالية", "medium": "متوسطة",
+    "low": "منخفضة", "informational": "معلوماتية",
+}
+STATUS_AR = {
+    "candidate": "مرشّحة", "validated": "مؤكَّدة", "killed": "مستبعَدة",
+    "downgraded": "مخفَّضة", "chain_required": "تتطلب سلسلة",
+}
+VERDICT_AR = {
+    "true_positive": "إيجابية صحيحة", "false_positive": "إيجابية خاطئة",
+    "uncertain": "غير مؤكَّدة", "invalid": "غير صالحة",
+    "confirmed": "مؤكَّد", "not_confirmed": "غير مؤكَّد", "inconclusive": "غير حاسم",
+}
+MODE_AR = {
+    "active": "نشط", "passive": "سلبي", "off": "معطّل",
+    "report_only": "إبلاغ فقط", "dry_run": "تشغيل تجريبي",
+}
+
+# All fixed labels / headings / boilerplate. EN = the report's exact literals.
+L = {
+    "en": {
+        "report_title": "drag0n Scan Report",
+        "no_findings": "_No findings._",
+        "engagement": "Engagement",
+        "targets": "Target(s)",
+        "na": "N/A",
+        "repo_paths": "Repo paths",
+        "images": "Images",
+        "run_id": "Run ID",
+        "timestamp": "Timestamp",
+        "scan_tools": "Scan modes/tools",
+        "exec_summary": "Executive Summary",
+        "total_findings": "Total findings",
+        "th_severity": "Severity",
+        "th_count": "Count",
+        "th_rule": "Rule",
+        "total": "Total",
+        "severity_note": "Severities are each scanning tool's own rating, not a drag0n judgement. Configuration/hardening findings carry the scanner's hardening rating — a best-practice recommendation, not a confirmed exploitable vulnerability. Only findings with status \"validated\" have a reproducible, drag0n-confirmed proof.",
+        "findings_overview": "Overview by rule",
+        "confidence_note": "Per-finding confidence reflects the detecting tool's own rating or reliability for that check, not a drag0n per-finding computation.",
+        "llm_verified": "LLM-verified findings",
+        "needs_human_review": "Needs human review",
+        "findings": "Findings",
+        "findings_preamble": "Sorted critical → informational. PoC/request bodies are sensitive and are NOT included inline; full PoC scripts and raw tool output live in ``drag0n_run_artifacts/<run_id>/`` (see footer).",
+        "f_id": "ID",
+        "f_severity": "Severity",
+        "f_confidence": "Confidence",
+        "f_status": "Status",
+        "f_source": "Source",
+        "f_rule": "Rule",
+        "f_cwe_cve": "CWE/CVE",
+        "f_location": "Location",
+        "f_affected": "Affected locations",
+        "f_response": "Response",
+        "f_poc": "PoC",
+        "poc_redacted": "`[REDACTED]`",
+        "f_remediation": "Remediation",
+        "f_verification": "Verification",
+        "verification_detail": "confidence {c}, model {m}",
+        "needs_human_review_inline": "⚠ Needs human review",
+        "f_exploitation": "Exploitation",
+        "mode": "mode",
+        "f_proof": "Proof",
+        "expl_summary": "Exploitation Summary",
+        "total_actions": "Total actions",
+        "allowed": "Allowed",
+        "blocked": "Blocked",
+        "executed": "Executed",
+        "duplicates": "Duplicates",
+        "stopped": "Stopped",
+        "artifacts_heading": "Artifacts & Sensitivity Notice",
+        "artifacts_body": "Full PoC scripts, raw exploit request/response bodies, and raw tool output are stored under ``drag0n_run_artifacts/<run_id>/`` and are **NOT included inline** in this report — they can be sensitive. The exploit audit log is append-only, mode ``0600``, and git-ignored.",
+        "artifacts_dir": "Artifacts directory",
+        "generated_by": "_Generated by drag0n {version}_",
+        "scope_methodology": "Scope & Methodology",
+        "scan_coverage": "Scan coverage",
+        "coverage_ran": "Scanners that ran",
+        "coverage_complete": "All planned scanners for this run completed.",
+        "coverage_incomplete": "Incomplete coverage — the following scanner(s) did not run, so their results are MISSING from this report. In the areas those scanners cover, absence of findings means untested, not clean:",
+        "f_description": "Description",
+        "f_impact": "Impact",
+        "f_steps": "Steps to Reproduce",
+        "f_references": "References",
+        "f_cvss": "CVSS",
+        "steps_artifacts": "Full proof-of-concept retained in ``drag0n_run_artifacts/{run_id}/`` (redacted inline).",
+    },
+    "ar": {
+        "report_title": "تقرير فحص drag0n",
+        "no_findings": "_لا توجد نتائج._",
+        "engagement": "المهمة",
+        "targets": "الأهداف",
+        "na": "غير متوفر",
+        "repo_paths": "مسارات المستودع",
+        "images": "صور الحاويات",
+        "run_id": "معرّف التشغيل",
+        "timestamp": "الطابع الزمني",
+        "scan_tools": "أوضاع/أدوات الفحص",
+        "exec_summary": "الملخّص التنفيذي",
+        "total_findings": "إجمالي النتائج",
+        "th_severity": "الخطورة",
+        "th_count": "العدد",
+        "th_rule": "القاعدة",
+        "total": "الإجمالي",
+        "severity_note": "تُمثّل درجات الخطورة تقييم كل أداة فحص وليست حكماً من drag0n. نتائج الإعداد/التحصين تحمل تقييم الأداة للتحصين — وهي توصية بأفضل الممارسات لا ثغرة مؤكّدة قابلة للاستغلال. وحدها النتائج التي حالتها \"مؤكَّدة\" تملك إثباتاً قابلاً لإعادة الإنتاج مؤكَّداً من drag0n.",
+        "findings_overview": "نظرة عامة حسب القاعدة",
+        "confidence_note": "تُعبّر درجة الثقة لكل نتيجة عن تقييم الأداة المكتشِفة أو موثوقيتها لذلك الفحص، وليست حساباً من drag0n لكل نتيجة.",
+        "llm_verified": "النتائج المُحقَّقة بالنموذج",
+        "needs_human_review": "تتطلب مراجعة بشرية",
+        "findings": "النتائج",
+        "findings_preamble": "مرتّبة من الحرجة إلى المعلوماتية. أجسام إثبات المفهوم والطلبات حسّاسة ولا تُدرَج هنا مباشرةً؛ تُحفظ نصوص إثبات المفهوم الكاملة ومخرجات الأدوات الخام في ``drag0n_run_artifacts/<run_id>/`` (انظر التذييل).",
+        "f_id": "المعرّف",
+        "f_severity": "الخطورة",
+        "f_confidence": "مستوى الثقة",
+        "f_status": "الحالة",
+        "f_source": "المصدر",
+        "f_rule": "القاعدة",
+        "f_cwe_cve": "CWE/CVE",
+        "f_location": "الموقع",
+        "f_affected": "المواقع المتأثّرة",
+        "f_response": "الاستجابة",
+        "f_poc": "إثبات المفهوم",
+        "poc_redacted": "`[محجوب]`",
+        "f_remediation": "المعالجة",
+        "f_verification": "التحقّق",
+        "verification_detail": "الثقة {c}، النموذج {m}",
+        "needs_human_review_inline": "⚠ تتطلب مراجعة بشرية",
+        "f_exploitation": "الاستغلال",
+        "mode": "الوضع",
+        "f_proof": "الإثبات",
+        "expl_summary": "ملخّص الاستغلال",
+        "total_actions": "إجمالي الإجراءات",
+        "allowed": "المسموح بها",
+        "blocked": "المحظورة",
+        "executed": "المنفَّذة",
+        "duplicates": "المكرّرة",
+        "stopped": "توقّف",
+        "artifacts_heading": "المخرجات وإشعار الحسّاسية",
+        "artifacts_body": "تُحفظ نصوص إثبات المفهوم الكاملة وأجسام طلبات/استجابات الاستغلال الخام ومخرجات الأدوات الخام في ``drag0n_run_artifacts/<run_id>/`` ولا تُدرَج مباشرةً في هذا التقرير — فقد تكون حسّاسة. سجلّ تدقيق الاستغلال للإلحاق فقط، بصلاحيات ``0600``، ومستبعَد من git.",
+        "artifacts_dir": "دليل المخرجات",
+        "generated_by": "_أُنشئ بواسطة drag0n {version}_",
+        "scope_methodology": "النطاق والمنهجية",
+        "scan_coverage": "تغطية الفحص",
+        "coverage_ran": "الأدوات التي نُفِّذت",
+        "coverage_complete": "اكتملت جميع أدوات الفحص المخطّطة لهذا التشغيل.",
+        "coverage_incomplete": "تغطية غير مكتملة — لم تُنفَّذ الأداة/الأدوات التالية، لذا فإنّ نتائجها غير موجودة في هذا التقرير. في المجالات التي تغطّيها هذه الأدوات، فإنّ غياب النتائج يعني عدم الاختبار، لا الخلوّ من الثغرات:",
+        "f_description": "الوصف",
+        "f_impact": "الأثر",
+        "f_steps": "خطوات إعادة الإنتاج",
+        "f_references": "المراجع",
+        "f_cvss": "CVSS",
+        "steps_artifacts": "يُحتفظ بإثبات المفهوم الكامل في ``drag0n_run_artifacts/{run_id}/`` (محجوب هنا).",
+    },
+}
+
+# Generic risk framing by severity (shown as the finding's Impact). This is a
+# severity-keyed statement, not a per-finding claim — honest, not invented.
+IMPACT = {
+    "en": {
+        "critical": "A critical-severity issue that could allow full compromise of the affected system or data if exploited.",
+        "high": "A high-severity issue that could lead to significant unauthorized access or data exposure if exploited.",
+        "medium": "A medium-severity issue that could weaken the security posture or aid a larger attack.",
+        "low": "A low-severity issue with limited direct impact; worth addressing as part of general hardening.",
+        "informational": "Informational only; no direct security impact, provided for awareness.",
+    },
+    "ar": {
+        "critical": "مشكلة بالغة الخطورة قد تتيح السيطرة الكاملة على النظام المتأثّر أو بياناته في حال استُغلّت.",
+        "high": "مشكلة عالية الخطورة قد تؤدّي إلى وصول غير مصرَّح به أو كشف بيانات بشكل كبير في حال استُغلّت.",
+        "medium": "مشكلة متوسطة الخطورة قد تُضعف الوضع الأمني أو تُسهم في هجوم أوسع.",
+        "low": "مشكلة منخفضة الخطورة ذات أثر مباشر محدود؛ يُستحسن معالجتها ضمن التحسين العام.",
+        "informational": "للعلم فقط؛ لا أثر أمني مباشر، مُدرجة للإحاطة.",
+    },
+}
+
+# Impact for HARDENING findings (trivy misconfig / IaC posture): these are not,
+# on their own, directly exploitable vulnerabilities, so they must NOT claim
+# "unauthorized access / data exposure if exploited". Severity is the scanner's
+# own hardening rating. (Arabic is first-draft MSA pending the operator review.)
+IMPACT_HARDENING = {
+    "en": {
+        "critical": "A critical configuration/hardening gap that substantially weakens the system's security posture or defense-in-depth. Not, on its own, a directly exploitable vulnerability; severity reflects the scanner's hardening rating.",
+        "high": "A configuration/hardening finding that weakens security posture or defense-in-depth (e.g. running as root, missing isolation or least-privilege). Not a directly exploitable vulnerability on its own; severity reflects the scanner's hardening rating.",
+        "medium": "A configuration/hardening finding that weakens best-practice posture or could aid a larger attack. Not a directly exploitable vulnerability on its own.",
+        "low": "A minor configuration or best-practice gap with limited direct impact; worth addressing as part of general hardening.",
+        "informational": "Informational hardening note; no direct security impact, provided for awareness.",
+    },
+    "ar": {
+        "critical": "فجوة إعداد/تحصين حرجة تُضعف بشكل كبير الوضع الأمني للنظام أو الدفاع المتعمّق. وهي ليست بحد ذاتها ثغرة قابلة للاستغلال المباشر؛ وتعكس الخطورة تقييم أداة الفحص للتحصين.",
+        "high": "نتيجة إعداد/تحصين تُضعف الوضع الأمني أو الدفاع المتعمّق (مثل التشغيل بصلاحيات الجذر أو غياب العزل أو مبدأ الحد الأدنى من الامتيازات). وهي ليست بحد ذاتها ثغرة قابلة للاستغلال المباشر؛ وتعكس الخطورة تقييم أداة الفحص للتحصين.",
+        "medium": "نتيجة إعداد/تحصين تُضعف الالتزام بأفضل الممارسات أو قد تُسهم في هجوم أوسع. وليست بحد ذاتها ثغرة قابلة للاستغلال المباشر.",
+        "low": "فجوة إعداد أو ممارسة مثلى طفيفة ذات أثر مباشر محدود؛ يُستحسن معالجتها ضمن التحسين العام.",
+        "informational": "ملاحظة تحصين للعلم فقط؛ لا أثر أمني مباشر، مُدرجة للإحاطة.",
+    },
+}
+
+# Scope & Methodology boilerplate (describes drag0n's actual pipeline). {tools}
+# is filled with the run's tool list.
+METHODOLOGY = {
+    "en": "This assessment was produced by drag0n's deterministic pipeline: reconnaissance and asset discovery, finding ranking, targeted hunting, and — where authorized — scope-gated exploit confirmation. All target traffic is routed through a scope-enforcing proxy; a finding is marked validated only when a real, reproducible proof was obtained. Tools used in this run: {tools}.",
+    "ar": "أُنتج هذا التقييم عبر خطّ معالجة drag0n الحتمي: الاستطلاع واكتشاف الأصول، ترتيب النتائج، الاستهداف الموجَّه، و—عند التصريح—تأكيد الاستغلال ضمن النطاق. تُوجَّه كل حركة المرور نحو الهدف عبر وكيل يفرض النطاق؛ ولا تُعَدّ النتيجة مؤكَّدة إلا عند الحصول على إثبات حقيقي قابل لإعادة الإنتاج. الأدوات المستخدمة في هذا التشغيل: {tools}.",
+}
+
+# >>> KEEP-ENGLISH GLOSSARY — terms that stay in English even in the Arabic
+# report (drag0n never translates these). This is the authoritative list and is
+# YOURS to curate: add any term Yemeni students expect to read in English.
+# (Identifiers like CVE/CWE ids, tool names, and URLs are already always verbatim
+# via the facts; this set is for terms that appear inside translated PROSE.)
+KEEP_ENGLISH = {
+    "Cyber Security", "Cybersecurity", "Cross-Site Scripting", "XSS",
+    "SQL Injection", "SQLi", "payload", "proxy", "exploit", "shell",
+    "CVSS", "CVE", "CWE", "CAPEC", "firewall", "endpoint", "token",
+    "SSRF", "CSRF", "RCE", "LFI", "XXE",
+}
+
+# Generated fallback remediation (used only when a finding carries no
+# tool-provided remediation). EN = the report's exact catalog.
+_REM_EN_FALLBACKS = {
+    "nuclei": {
+        "critical": "Apply the vendor patch or fix referenced in the nuclei template; if no patch exists yet, restrict network access to the affected endpoint.",
+        "high": "Apply the vendor patch or fix referenced in the nuclei template; restrict network access to the affected endpoint if patching is not immediately possible.",
+        "medium": "Apply the vendor patch or fix referenced in the nuclei template when practical; review and harden the affected configuration.",
+        "low": "Review the nuclei finding and apply hardening where practical; monitor for a vendor patch.",
+        "informational": "Review the disclosed information; harden the configuration to limit exposure.",
+    },
+    "semgrep": {
+        "critical": "Review the flagged code path; validate/sanitize all user-controlled input and use parameterized queries or safe APIs.",
+        "high": "Review the flagged code path; validate/sanitize all user-controlled input and use parameterized queries or safe APIs.",
+        "medium": "Review the flagged code path and harden the affected logic; validate user-controlled input.",
+        "low": "Review the flagged code path and apply hardening where practical.",
+        "informational": "Review the flagged code pattern; no immediate action required.",
+    },
+    "vulnhuntr": {
+        "critical": "Review the LLM-flagged code path; validate/sanitize all user-controlled input and use parameterized queries or safe APIs.",
+        "high": "Review the LLM-flagged code path; validate/sanitize all user-controlled input and use parameterized queries or safe APIs.",
+        "medium": "Review the LLM-flagged code path and harden the affected logic; validate user-controlled input.",
+        "low": "Review the LLM-flagged pattern and apply hardening where practical.",
+        "informational": "Review the LLM-flagged pattern; no immediate action required.",
+    },
+    "trivy": {
+        "critical": "Upgrade the affected package to the fixed version; if no fix is available, remove the package or pin the image and monitor for updates.",
+        "high": "Upgrade the affected package to the fixed version; if no fix is available, remove the package or pin the image.",
+        "medium": "Upgrade the affected package to the fixed version when practical.",
+        "low": "Review the affected package; upgrade when a fix is available.",
+        "informational": "Review the listed component; no immediate action required.",
+    },
+    "grype": {
+        "critical": "Upgrade the affected package to the fixed version; if no fix is available, remove the package or pin the image and monitor for updates.",
+        "high": "Upgrade the affected package to the fixed version; if no fix is available, remove the package or pin the image.",
+        "medium": "Upgrade the affected package to the fixed version when practical.",
+        "low": "Review the affected package; upgrade when a fix is available.",
+        "informational": "Review the listed component; no immediate action required.",
+    },
+    "syft": {
+        "critical": "Review the listed component; remove unused dependencies and keep the rest patched.",
+        "high": "Review the listed component; remove unused dependencies and keep the rest patched.",
+        "medium": "Review the listed component; upgrade to a patched version when available.",
+        "low": "Review the listed component; keep it patched.",
+        "informational": "Review the listed component; no immediate action required.",
+    },
+    "naabu": {
+        "critical": "Close unnecessary open ports; restrict access to required ports via firewall and keep services patched.",
+        "high": "Close unnecessary open ports; restrict access to required ports via firewall and keep services patched.",
+        "medium": "Close unnecessary open ports; restrict access to required ports via firewall.",
+        "low": "Review open ports; close any that are not required.",
+        "informational": "Review open ports; no immediate action required.",
+    },
+    "httpx": {
+        "critical": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
+        "high": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
+        "medium": "Review the exposed service; harden its configuration and keep software patched.",
+        "low": "Review the exposed service; keep software patched.",
+        "informational": "Review the disclosed service information; no immediate action required.",
+    },
+    "drag0n.operator": {
+        "critical": "Review the exploited action; apply vendor patches and restrict network access to the affected system until patched.",
+        "high": "Review the exploited action; apply vendor patches and restrict network access to the affected system.",
+        "medium": "Review the exploited action; apply vendor patches and harden the affected system.",
+        "low": "Review the exploited action and harden the affected system.",
+        "informational": "Review the exploited action; no immediate action required.",
+    },
+}
+_REM_EN_DEFAULT = {
+    "critical": "Apply the vendor patch immediately; isolate or restrict access to the affected system until patched.",
+    "high": "Apply the vendor patch as soon as possible; restrict access to the affected system.",
+    "medium": "Apply the vendor patch when practical; review and harden the affected configuration.",
+    "low": "Review the finding and apply hardening where practical; monitor for patches.",
+    "informational": "Review the disclosed information; harden the configuration to limit exposure.",
+}
+
+# Arabic fallback remediation (DRAFT — review). Keyed identically to EN; many
+# tools share wording, mirrored here. Package/port/service specifics kept short.
+_REM_AR_PKG = {
+    "critical": "رقِّ الحزمة المتأثّرة إلى الإصدار المُصحَّح؛ وإن لم يتوفّر إصلاح فأزِل الحزمة أو ثبِّت الصورة وراقِب التحديثات.",
+    "high": "رقِّ الحزمة المتأثّرة إلى الإصدار المُصحَّح؛ وإن لم يتوفّر إصلاح فأزِل الحزمة أو ثبِّت الصورة.",
+    "medium": "رقِّ الحزمة المتأثّرة إلى الإصدار المُصحَّح عند الإمكان.",
+    "low": "راجِع الحزمة المتأثّرة ورقِّها عند توفّر إصلاح.",
+    "informational": "راجِع المكوّن المذكور؛ لا يلزم إجراء فوري.",
+}
+_REM_AR_CODE = {
+    "critical": "راجِع مسار الشِّفرة المُشار إليه؛ تحقّق من مدخلات المستخدم ونظِّفها واستخدم استعلامات مُعاملة أو واجهات آمنة.",
+    "high": "راجِع مسار الشِّفرة المُشار إليه؛ تحقّق من مدخلات المستخدم ونظِّفها واستخدم استعلامات مُعاملة أو واجهات آمنة.",
+    "medium": "راجِع مسار الشِّفرة المُشار إليه وعزِّز منطقه؛ وتحقّق من مدخلات المستخدم.",
+    "low": "راجِع مسار الشِّفرة المُشار إليه وطبّق التعزيزات عند الإمكان.",
+    "informational": "راجِع نمط الشِّفرة المُشار إليه؛ لا يلزم إجراء فوري.",
+}
+_REM_AR_FALLBACKS = {
+    "nuclei": {
+        "critical": "طبّق تصحيح المورّد أو الإصلاح المُشار إليه في قالب nuclei؛ وإن لم يتوفّر تصحيح فقيِّد الوصول الشبكي إلى نقطة النهاية المتأثّرة.",
+        "high": "طبّق تصحيح المورّد أو الإصلاح المُشار إليه في قالب nuclei؛ وقيِّد الوصول الشبكي إلى نقطة النهاية المتأثّرة إن تعذّر التصحيح فورًا.",
+        "medium": "طبّق تصحيح المورّد المُشار إليه في قالب nuclei عند الإمكان؛ وراجِع الإعداد المتأثّر وعزِّزه.",
+        "low": "راجِع نتيجة nuclei وطبّق التعزيزات عند الإمكان؛ وراقِب صدور تصحيح من المورّد.",
+        "informational": "راجِع المعلومات المكشوفة؛ وعزِّز الإعداد للحدّ من التعرّض.",
+    },
+    "semgrep": _REM_AR_CODE,
+    "vulnhuntr": _REM_AR_CODE,
+    "trivy": _REM_AR_PKG,
+    "grype": _REM_AR_PKG,
+    "syft": {
+        "critical": "راجِع المكوّن المذكور؛ أزِل التبعيّات غير المستخدمة وأبقِ البقيّة مُصحَّحة.",
+        "high": "راجِع المكوّن المذكور؛ أزِل التبعيّات غير المستخدمة وأبقِ البقيّة مُصحَّحة.",
+        "medium": "راجِع المكوّن المذكور؛ ورقِّه إلى إصدار مُصحَّح عند توفّره.",
+        "low": "راجِع المكوّن المذكور؛ وأبقِه مُصحَّحًا.",
+        "informational": "راجِع المكوّن المذكور؛ لا يلزم إجراء فوري.",
+    },
+    "naabu": {
+        "critical": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية وأبقِ الخدمات مُصحَّحة.",
+        "high": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية وأبقِ الخدمات مُصحَّحة.",
+        "medium": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية.",
+        "low": "راجِع المنافذ المفتوحة؛ وأغلِق ما ليس لازمًا منها.",
+        "informational": "راجِع المنافذ المفتوحة؛ لا يلزم إجراء فوري.",
+    },
+    "httpx": {
+        "critical": "راجِع الخدمة المكشوفة؛ وعطِّل أو قيِّد الوصول إلى الخدمات غير الضروريّة وأبقِ البرمجيّات مُصحَّحة.",
+        "high": "راجِع الخدمة المكشوفة؛ وعطِّل أو قيِّد الوصول إلى الخدمات غير الضروريّة وأبقِ البرمجيّات مُصحَّحة.",
+        "medium": "راجِع الخدمة المكشوفة؛ وعزِّز إعدادها وأبقِ البرمجيّات مُصحَّحة.",
+        "low": "راجِع الخدمة المكشوفة؛ وأبقِ البرمجيّات مُصحَّحة.",
+        "informational": "راجِع معلومات الخدمة المكشوفة؛ لا يلزم إجراء فوري.",
+    },
+    "drag0n.operator": {
+        "critical": "راجِع الإجراء المُستغَلّ؛ وطبّق تصحيحات المورّد وقيِّد الوصول الشبكي إلى النظام المتأثّر حتى تصحيحه.",
+        "high": "راجِع الإجراء المُستغَلّ؛ وطبّق تصحيحات المورّد وقيِّد الوصول الشبكي إلى النظام المتأثّر.",
+        "medium": "راجِع الإجراء المُستغَلّ؛ وطبّق تصحيحات المورّد وعزِّز النظام المتأثّر.",
+        "low": "راجِع الإجراء المُستغَلّ وعزِّز النظام المتأثّر.",
+        "informational": "راجِع الإجراء المُستغَلّ؛ لا يلزم إجراء فوري.",
+    },
+}
+_REM_AR_DEFAULT = {
+    "critical": "طبّق تصحيح المورّد فورًا؛ واعزِل النظام المتأثّر أو قيِّد الوصول إليه حتى تصحيحه.",
+    "high": "طبّق تصحيح المورّد بأسرع وقت ممكن؛ وقيِّد الوصول إلى النظام المتأثّر.",
+    "medium": "طبّق تصحيح المورّد عند الإمكان؛ وراجِع الإعداد المتأثّر وعزِّزه.",
+    "low": "راجِع النتيجة وطبّق التعزيزات عند الإمكان؛ وراقِب التصحيحات.",
+    "informational": "راجِع المعلومات المكشوفة؛ وعزِّز الإعداد للحدّ من التعرّض.",
+}
+
+REMEDIATION = {
+    "en": {"fallbacks": _REM_EN_FALLBACKS, "default": _REM_EN_DEFAULT},
+    "ar": {"fallbacks": _REM_AR_FALLBACKS, "default": _REM_AR_DEFAULT},
+}
+
+
+def sev(key: str, lang: str) -> str:
+    """Severity display word. EN returns the raw key (byte-identity)."""
+    return key if lang == "en" else SEVERITY_AR.get(key, key)
+
+
+def enum(value: str, lang: str, table: dict) -> str:
+    """Localize a closed-enum value; EN (and any unmapped value) returns it raw."""
+    return value if lang == "en" else table.get(value, value)
+
+
+def impact(kind: str, severity: str, lang: str) -> str:
+    """Impact text, chosen by finding kind then severity. kind='hardening'
+    (trivy misconfig/IaC) uses honest posture language; anything else uses the
+    exploitable-vulnerability wording. EN 'vuln' text is byte-identical to the
+    pre-B2 IMPACT so non-config findings never shift."""
+    table = IMPACT_HARDENING if kind == "hardening" else IMPACT
+    lang_key = lang if lang in table else "en"   # key off the selected table
+    return table[lang_key].get(severity, "")
+
+
+def remediation(lang: str, tool: str, severity: str) -> str:
+    """Localized fallback remediation (used only when a finding has none of its
+    own). Mirrors the EN priority: tool+severity, then severity default."""
+    cat = REMEDIATION.get(lang, REMEDIATION["en"])
+    tool_fb = cat["fallbacks"].get(tool, {})
+    if severity in tool_fb:
+        return tool_fb[severity]
+    return cat["default"].get(severity, cat["default"]["informational"])

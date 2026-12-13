@@ -1,0 +1,87 @@
+# drag0n engagement scope
+# ----------------------------------------------------------------------------
+# COPY this file to `scope.yaml`, edit it for YOUR engagement, and keep it next
+# to where you run drag0n. drag0n REFUSES TO RUN without a valid scope file.
+# This is not a disclaimer — it is enforced in code (see drag0n/scope.py).
+#
+# Only list targets you own or have explicit written permission to test.
+# ----------------------------------------------------------------------------
+
+# Human-readable name for this engagement. Shows up in reports and the log.
+engagement: "My engagement"
+
+# You MUST set this to true, and fill in authorized_by, or drag0n will not run.
+# This records that a real person took responsibility for the authorization.
+authorized: false
+authorized_by: ""          # e.g. "You — project owner"
+authorized_date: ""        # e.g. "2026-12-07"
+
+# ----------------------------------------------------------------------------
+# What drag0n is ALLOWED to touch. A target not matched here is refused.
+# ----------------------------------------------------------------------------
+targets:
+  # Hostnames. A bare domain also allows its subdomains (set allow_subdomains).
+  # Use example.invalid (RFC 2606 reserved) or your own domains.
+  domains:
+    - "example.invalid"
+    - "localhost"
+  allow_subdomains: true
+
+  # IP addresses / CIDR ranges you own (your lab, your VM).
+  ip_ranges:
+    - "127.0.0.1/32"
+    - "::1/128"
+    # - "10.0.0.0/24"
+
+  # Local source trees drag0n may run white-box (SAST) scans against.
+  # Absolute paths, or paths relative to where you launch drag0n.
+  repo_paths:
+    - "./"
+
+  # Container images drag0n may scan. Wildcards on the tag are allowed,
+  # e.g. "example/lab:*" matches any tag of that repo.
+  images:
+    - "example/lab:*"
+    # - "alpine:3.10"
+
+# ----------------------------------------------------------------------------
+# Safety rails. Defaults are conservative on purpose.
+# ----------------------------------------------------------------------------
+limits:
+  # Reject destructive / denial-of-service behaviour by default. Even when
+  # turned on, adapters must still stay inside `targets`.
+  allow_destructive: false
+
+  # Soft ceiling on LLM spend for one run, in USD. Protects your bill.
+  spend_cap_usd: 10.0
+
+  # Max requests/second an adapter may send to a single host.
+  rate_limit_per_host: 5
+
+# ----------------------------------------------------------------------------
+# Phase 5a — ACTIVE exploitation boundary. ALL DEFAULTS ARE OFF.
+# Passive authorization above does NOT authorize attacks. To go active you need
+# ALL THREE of: allow_exploitation: true here, authorized_by set here, and the
+# `--exploit` CLI flag. Missing any one -> report-only; nothing is sent.
+# ----------------------------------------------------------------------------
+exploitation:
+  # Master switch. Default false; drag0n never exploits unless you flip this.
+  allow_exploitation: false
+
+  # Separate, explicit sign-off for ACTIVE attacks (not the passive-scan name).
+  authorized_by: ""          # e.g. "You — project owner (active attack ack)"
+  authorized_date: ""        # e.g. "2026-12-04"
+
+  # Permit write/create exploits. Destructive actions stay blocked regardless.
+  allow_state_changing: false
+
+  # Action ids/types pre-approved for UNATTENDED (non-interactive) runs.
+  # Interactive runs still require an explicit y/N for each state-changing action.
+  approved_state_changing_actions: []
+
+  # Hard ceilings for one active run. Breaching either stops the run immediately.
+  max_requests: 500
+  max_duration_seconds: 600
+  # Operator-loop limits: max LLM turns and LLM spend cap for one active run.
+  max_turns: 20
+  spend_cap_usd: 10.0

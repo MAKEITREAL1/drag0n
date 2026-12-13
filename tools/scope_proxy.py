@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""
+scope_proxy.py — allowlisting HTTP/HTTPS proxy for cyber-ops runs.
+
+Enforces GATE 1 scope at the network layer: every request from a tool is checked
+against scope.json (in_scope / out_of_scope / rate_limit / STOP kill switch),
+logged to audit.jsonl with an evidence ID, and DENIED with 403 if out of scope.
+
+HTTPS is allowlisted at CONNECT time (host only). Full HTTPS URL paths are not
+visible to a non-MITM proxy — to capture them, point tools at Caido and set this
+proxy as Caido's upstream, or accept the honest limitation in report.md.
+
+Secrets (Authorization / Cookie / Set-Cookie / token query params) are masked at
+capture time with first-4 + last-4 + sha256[:8].
+
+Only Python stdlib. This proxy forwards traffic for ALLOWED in-scope hosts only.
+"""
+
+import argparse
+import hashlib
+import json
+import random
+import select
+import socket
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from datetime import datetime, timezone
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+MASK_FIELDS = {"authorization", "cookie", "set-cookie", "proxy-authorization"}
+MASK_QUERY = {"token", "api_key", "apikey", "key", "secret", "password", "passwd", "session", "auth"}
+SECRET_MIN = 8
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def mask(v):
+    if v is None:
+        return v
+    v = str(v)
+    if len(v) <= SECRET_MIN:
+        return "[MASKED]"
+    h = hashlib.sha256(v.encode()).hexdigest()[:8]
+    return f"{v[:4]}...{v[-4:]}[sha256:{h}]"
+
+
+def mask_headers(headers):
+    out = {}
+    for k, v in headers.items():
+        if k.lower() in MASK_FIELDS:
+            out[k] = mask(v)
+        else:
+            out[k] = v
+    return out
+
+
+def mask_url(url):
+    p = urlparse(url)
+    if not p.query:
+        return url
+    parts = []
+    for pair in p.query.split("&"):
+        if "=" in pair:
+            k, v = pair.split("=", 1)
+            if k.lower() in MASK_QUERY:
+                pair = f"{k}={mask(v)}"
+        parts.append(pair)
+    return p._replace(query="&".join(parts)).geturl()
+
+
+class Governor:
+    """Per-host token bucket + burst + in-flight cap + jitter + backoff + GET cache."""
+
+    def __init__(self, rate, span, burst=None, in_flight=2):
+        self.rate, self.span = rate, span
+        self.burst = burst or max(rate * 2, 1)
+        self.max_in_flight = in_flight
+        self.hosts = {}
+        self.cache = {}
+        self.lock = threading.Lock()
+
+    def _h(self, host):
+        return self.hosts.setdefault(host, {
+            "window": deque(), "in_flight": 0, "backoff_until": 0.0,
+        })
+
+    def check(self, host, method):
+        with self.lock:
+            h = self._h(host)
+            t = time.time()
+            if t < h["backoff_until"]:
+                return False, "backoff", h["backoff_until"] - t
+            w = h["window"]
+            while w and t - w[0] > self.span:
+                w.popleft()
+            if len(w) >= self.burst:
+                return False, "rate_limit", self.span - (t - w[0])
+            if h["in_flight"] >= self.max_in_flight:
+                return False, "in_flight", 0
+            w.append(t)
+            h["in_flight"] += 1
+            return True, "allowed", random.uniform(0, self.span / max(self.rate, 1))
+
+    def release(self, host):
+        with self.lock:
+            h = self._h(host)
+            h["in_flight"] = max(0, h["in_flight"] - 1)
+
+    def backoff(self, host, seconds, retry_after=None):
+        try:
+            seconds = max(float(seconds), float(retry_after or 0))
+        except (TypeError, ValueError):
+            seconds = 1.0
+        with self.lock:
+            self._h(host)["backoff_until"] = time.time() + min(seconds, 30.0)
+
+    def cache_get(self, key):
+        with self.lock:
+            entry = self.cache.get(key)
+            if not entry:
+                return None
+            # Stored as (expiry, value); honor TTL and return the value only, so
+            # the GET cache-hit path unpacks (status, headers, data) correctly
+            # instead of a 2-tuple. (Bug surfaced by the U1d integration test: a
+            # cached GET dropped the connection, making tools return [].)
+            expiry, value = entry
+            if time.time() > expiry:
+                self.cache.pop(key, None)
+                return None
+            return value
+
+    def cache_put(self, key, value, ttl):
+        with self.lock:
+            self.cache[key] = (time.time() + ttl, value)
+
+
+class Scope:
+    def __init__(self, scope_path, run_dir, audit_path, rate_limit="2/second"):
+        with open(scope_path, encoding="utf-8") as f:
+            self.data = json.load(f)
+        self.run_dir = run_dir
+        self.audit = audit_path
+        self.in_scope = self.data.get("in_scope", [])
+        self.out_of_scope = self.data.get("out_of_scope", [])
+        self.rate_limit = self._parse_rate(self.data.get("rate_limit") or rate_limit)
+        self.governor = Governor(self.rate_limit[0], self.rate_limit[1])
+        self.lock = threading.Lock()
+        self.seq = 0
+
+    @staticmethod
+    def _parse_rate(s):
+        try:
+            n, unit = s.split()
+            n = int(n)
+            if unit.startswith("second"):
+                return n, 1.0
+            if unit.startswith("minute"):
+                return n, 60.0
+            if unit.startswith("hour"):
+                return n, 3600.0
+        except Exception:
+            pass
+        return 2, 1.0
+
+    def killed(self):
+        sfile = self.run_dir / "STOP"
+        if sfile.exists():
+            return True
+        try:
+            with open(self.run_dir / "state.json", encoding="utf-8") as f:
+                return bool(json.load(f).get("kill"))
+        except Exception:
+            return False
+
+    def rate_ok(self, host, method):
+        ok, reason, wait = self.governor.check(host, method)
+        if not ok and wait > 0:
+            time.sleep(min(wait, 0.5))
+            ok, reason, wait = self.governor.check(host, method)
+        with self.lock:
+            self.last_governor = {"decision": reason, "host": host, "wait": round(wait, 3)}
+        return ok
+
+    @staticmethod
+    def _host(pattern):
+        p = pattern.strip().lower()
+        if "://" in p:
+            p = urlparse(p).netloc
+        return p.split(":")[0]
+
+    def check(self, host):
+        host = (host or "").lower().split(":")[0]
+        for pat in self.out_of_scope:
+            hp = self._host(pat)
+            if hp and (host == hp or (hp.startswith("*.") and host.endswith(hp[1:]))):
+                return False, "out_of_scope"
+        for pat in self.in_scope:
+            hp = self._host(pat)
+            if hp == "*":
+                return True, "in_scope_wildcard"
+            if hp and (host == hp or (hp.startswith("*.") and host.endswith(hp[1:]))):
+                return True, "in_scope"
+        return False, "not_in_scope"
+
+    def new_eid(self):
+        with self.lock:
+            self.seq += 1
+            return f"ev-{self.seq:06d}"
+
+    def log(self, method, url, host, decision, reason, status, extra=None, eid=None):
+        if eid is None:
+            eid = self.new_eid()
+        entry = {
+            "ts": now(), "evidence_id": eid,
+            "method": method, "url": mask_url(url), "host": host,
+            "scope_check": decision, "scope_reason": reason,
+            "status": status, "kill_active": self.killed(),
+            "governor": getattr(self, "last_governor", None),
+        }
+        if extra:
+            entry.update(mask_headers(extra) if isinstance(extra, dict) else {})
+        with open(self.audit, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return eid
+
+
+class ProxyHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    scope = None
+
+    def log_message(self, fmt, *args):
+        pass  # quiet; audit.jsonl is the record
+
+    def _deny(self, code, body, headers=None):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_CONNECT(self):
+        hostport = self.path
+        host = hostport.split(":")[0]
+        if self.scope.killed():
+            self.scope.log("CONNECT", hostport, host, "deny", "kill_switch_active", 403)
+            self._deny(403, json.dumps({"error": "kill switch active"}))
+            return
+        ok, reason = self.scope.check(host)
+        if not ok:
+            eid = self.scope.log("CONNECT", hostport, host, "deny", reason, 403)
+            self._deny(403, json.dumps({"error": "out of scope", "reason": reason, "evidence_id": eid}))
+            return
+        if not self.scope.rate_ok(host, "CONNECT"):
+            eid = self.scope.log("CONNECT", hostport, host, "deny", "rate_limit", 429)
+            self._deny(429, json.dumps({"error": "rate limit", "evidence_id": eid}))
+            return
+        self.scope.log("CONNECT", hostport, host, "allow", reason, 200)
+        try:
+            hp = hostport.split(":")
+            port = int(hp[1]) if len(hp) > 1 else 443
+            upstream = socket.create_connection((host, port), timeout=15)
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+            self._tunnel(upstream)
+            self.scope.governor.release(host)
+        except Exception as e:
+            self.scope.log("CONNECT", hostport, host, "error", str(e)[:120], 502)
+            try:
+                self._deny(502, json.dumps({"error": "upstream connect failed"}))
+            except Exception:
+                pass
+
+    def _tunnel(self, upstream):
+        self.connection.setblocking(False)
+        upstream.setblocking(False)
+        inputs = [self.connection, upstream]
+        try:
+            while True:
+                r, _, _ = select.select(inputs, [], [], 60)
+                if not r:
+                    break
+                for s in r:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    if s is self.connection:
+                        upstream.sendall(data)
+                    else:
+                        self.connection.sendall(data)
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
+    def do_GET(self): self._http("GET")
+    def do_POST(self): self._http("POST")
+    def do_PUT(self): self._http("PUT")
+    def do_DELETE(self): self._http("DELETE")
+    def do_PATCH(self): self._http("PATCH")
+    def do_HEAD(self): self._http("HEAD")
+    def do_OPTIONS(self): self._http("OPTIONS")
+
+    def _http(self, method):
+        raw_url = self.path
+        p = urlparse(raw_url)
+        host = p.netloc or self.headers.get("Host", "")
+        host_only = host.split(":")[0]
+
+        if self.scope.killed():
+            eid = self.scope.log(method, raw_url, host_only, "deny", "kill_switch_active", 403,
+                                 self.headers)
+            self._deny(403, json.dumps({"error": "kill switch active", "evidence_id": eid}))
+            return
+
+        ok, reason = self.scope.check(host_only)
+        if not ok:
+            eid = self.scope.log(method, raw_url, host_only, "deny", reason, 403, self.headers)
+            self._deny(403, json.dumps({"error": "out of scope", "reason": reason, "evidence_id": eid}))
+            return
+
+        if not self.scope.rate_ok(host_only, method):
+            eid = self.scope.log(method, raw_url, host_only, "deny", "rate_limit", 429, self.headers)
+            self._deny(429, json.dumps({"error": "rate limit", "evidence_id": eid}))
+            return
+        self.scope.log(method, raw_url, host_only, "allow", reason + "|governor", None, self.headers)
+
+        # GET cache (never cache mutating methods)
+        cache_key = f"{host_only}|{raw_url}"
+        if method == "GET":
+            cached = self.scope.governor.cache_get(cache_key)
+            if cached:
+                status, hcopy, data = cached
+                self.send_response(status)
+                for k, v in hcopy:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                self.scope.governor.release(host_only)
+                return
+
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(length) if length else None
+        fwd_headers = {k: v for k, v in self.headers.items()
+                       if k.lower() not in ("proxy-authorization", "proxy-connection")}
+        eid = self.scope.new_eid()
+
+        try:
+            port = p.port or (80 if p.scheme != "https" else 443)
+            conn = HTTPConnection(host_only, port, timeout=20)
+            path = p.path or "/"
+            if p.query:
+                path += "?" + p.query
+            conn.request(method, path, body=body, headers=fwd_headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            rh = [(k, v) for k, v in resp.getheaders()
+                  if k.lower() not in ("transfer-encoding", "connection", "content-length")]
+            if resp.status in (429, 503):
+                ra = resp.getheader("Retry-After")
+                self.scope.governor.backoff(host_only, 2.0, ra)
+            if method == "GET" and resp.status == 200:
+                self.scope.governor.cache_put(cache_key, (resp.status, rh, data), ttl=30)
+            self.send_response(resp.status, resp.reason)
+            for k, v in rh:
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-CyberOps-Evidence", eid)
+            self.end_headers()
+            if method != "HEAD":
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            conn.close()
+            self.scope.governor.release(host_only)
+            self.scope.log(method, raw_url, host_only, "allow", reason, resp.status, self.headers, eid=eid)
+        except Exception as e:
+            self.scope.governor.release(host_only)
+            self.scope.log(method, raw_url, host_only, "error", str(e)[:120], 502, self.headers, eid=eid)
+            try:
+                self._deny(502, json.dumps({"error": "upstream failed", "evidence_id": eid}))
+            except Exception:
+                pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="cyber-ops allowlisting scope proxy")
+    ap.add_argument("--scope", required=True, help="path to run's scope.json")
+    ap.add_argument("--run-dir", required=True, help="path to run dir (STOP/state.json)")
+    ap.add_argument("--audit", required=True, help="path to audit.jsonl")
+    ap.add_argument("--listen", default="127.0.0.1:8899")
+    args = ap.parse_args()
+
+    host, port = args.listen.split(":")
+    scope = Scope(Path(args.scope), Path(args.run_dir), Path(args.audit))
+    ProxyHandler.scope = scope
+    srv = ThreadingHTTPServer((host, int(port)), ProxyHandler)
+    print(f"scope proxy listening on {host}:{port}")
+    print(f"  in_scope={scope.in_scope}  out_of_scope={scope.out_of_scope}")
+    print(f"  rate_limit={scope.rate_limit}  audit={args.audit}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        srv.shutdown()
+
+
+if __name__ == "__main__":
+    main()

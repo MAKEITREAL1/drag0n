@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cyber-ops.local/schemas/scope.schema.json",
+  "title": "Engagement scope — GATE 1 artifact (extended with drag0n fields)",
+  "type": "object",
+  "required": ["target", "owner_proof", "in_scope", "out_of_scope", "forbidden", "rate_limit", "environment", "approved", "cvss_version", "scope_hash"],
+  "properties": {
+    "target": { "type": "string", "minLength": 1 },
+    "owner_proof": { "type": "string", "minLength": 1, "description": "Proof of ownership/control: registrar account, hosting account, or controlled repo" },
+    "in_scope": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "out_of_scope": { "type": "array", "items": { "type": "string" }, "description": "Third-party services (payment, email, analytics, CDN) — blocked by proxy" },
+    "forbidden": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "rate_limit": { "type": "string", "description": "Global ceiling, e.g. '2 requests/second'" },
+    "environment": { "type": "string", "enum": ["staging", "production", "lab", "local-sandbox"] },
+    "approved": { "type": "boolean", "const": true, "description": "Human GATE 1 approval" },
+    "approved_by": { "type": "string" },
+    "approved_at": { "type": "string", "format": "date-time" },
+    "cvss_version": { "type": "string", "enum": ["4.0", "3.1"], "default": "4.0" },
+    "scope_hash": { "type": "string", "minLength": 1 },
+    "note": { "type": "string", "description": "optional guidance from init" },
+    "repo_paths": { "type": "array", "items": { "type": "string" }, "description": "Local source trees for SAST/SCA adapters (semgrep, trivy config, vulnhuntr)" },
+    "images": { "type": "array", "items": { "type": "string" }, "description": "Container images for SCA adapters (trivy, grype, syft). Wildcard tags allowed (e.g., 'example/lab:*')" },
+    "exploitation": {
+      "type": "object",
+      "description": "Phase 5a safety rails for ACTIVE exploitation. All defaults off.",
+      "properties": {
+        "allow_exploitation": { "type": "boolean", "default": false, "description": "Master switch for active exploitation" },
+        "authorized_by": { "type": "string", "default": "", "description": "Separate explicit sign-off for ACTIVE attacks" },
+        "authorized_date": { "type": "string", "default": "", "description": "Date of active exploitation authorization" },
+        "allow_state_changing": { "type": "boolean", "default": false, "description": "Permit write/create exploits (destructive actions still blocked)" },
+        "approved_state_changing_actions": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Action ids/types pre-approved for UNATTENDED runs" },
+        "max_requests": { "type": "integer", "default": 500, "description": "Hard ceiling for one active run" },
+        "max_duration_seconds": { "type": "integer", "default": 600, "description": "Hard ceiling for one active run" },
+        "max_turns": { "type": "integer", "default": 20, "description": "Operator-loop limit: max LLM turns" },
+        "spend_cap_usd": { "type": "number", "default": 10.0, "description": "Operator-loop limit: LLM spend cap for one active run" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

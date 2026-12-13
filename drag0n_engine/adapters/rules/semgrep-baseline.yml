@@ -1,0 +1,244 @@
+# drag0n baseline SAST ruleset — offline-first default for `drag0n scan <code>`.
+#
+# These are drag0n's own rules (Apache-2.0, same as the project): a curated,
+# high-signal / low-false-positive baseline that runs fully offline with no
+# semgrep registry access and no telemetry. For deeper coverage online, pass
+# `--config p/default` (or any semgrep ruleset / local path) to layer in the
+# full registry. Rules are conservative on purpose — a thesis-grade report is
+# better served by a few true findings than by noise.
+#
+# Severity maps: ERROR->high, WARNING->medium, INFO->informational.
+# Confidence maps: HIGH->0.9, MEDIUM->0.75, LOW->0.55.
+
+rules:
+  # ---- Python: injection -------------------------------------------------
+  - id: drag0n-py-sqlalchemy-text-interpolation
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Raw SQL built with string interpolation is passed to SQLAlchemy text().
+      User-controlled values concatenated into SQL enable SQL injection. Use
+      bound parameters, e.g. text("... WHERE x = :x").bindparams(x=value).
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      confidence: HIGH
+      fix: "Use bound parameters (text('... :param').bindparams(param=value)) instead of f-strings/format/%/concatenation."
+    patterns:
+      - pattern-either:
+          - pattern: text(f"...")
+          - pattern: text("..." + ...)
+          - pattern: text(... + "...")
+          - pattern: text("...".format(...))
+          - pattern: text("..." % ...)
+
+  - id: drag0n-py-db-execute-interpolation
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL passed to an execute()/executemany() call is built by string
+      interpolation. Concatenating user input into SQL enables SQL injection.
+      Use parameterised queries (cursor.execute(sql, params)).
+    metadata:
+      cwe: ["CWE-89: SQL Injection"]
+      confidence: MEDIUM
+      fix: "Pass values as the second argument to execute(sql, params); never interpolate them into the SQL string."
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute(f"...")
+          - pattern: $CUR.execute("..." % ...)
+          - pattern: $CUR.execute("...".format(...))
+          - pattern: $CUR.execute("..." + ...)
+          - pattern: $CUR.executemany(f"...")
+
+  - id: drag0n-py-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Use of eval()/exec() on a non-constant expression can lead to arbitrary
+      code execution if any part is attacker-influenced. Avoid dynamic eval;
+      use ast.literal_eval for data, or an explicit dispatch table.
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+
+  - id: drag0n-py-os-system
+    languages: [python]
+    severity: ERROR
+    message: >-
+      os.system() runs a string through the shell; any interpolated value can
+      inject commands. Use subprocess.run([...]) with an argument list and no
+      shell.
+    metadata:
+      cwe: ["CWE-78: OS Command Injection"]
+      confidence: HIGH
+    patterns:
+      - pattern: os.system(...)
+      - pattern-not: os.system("...")
+
+  - id: drag0n-py-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      subprocess called with shell=True runs through the shell; interpolated
+      values can inject commands. Pass an argument list and drop shell=True.
+    metadata:
+      cwe: ["CWE-78: OS Command Injection"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+
+  # ---- Python: unsafe deserialization / rendering ------------------------
+  - id: drag0n-py-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pickle can execute arbitrary code during deserialization. Never unpickle
+      untrusted data; use JSON or another safe format for external input.
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: pickle.load(...)
+
+  - id: drag0n-py-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      yaml.load without a safe Loader can construct arbitrary Python objects.
+      Use yaml.safe_load(...) for untrusted input.
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      confidence: HIGH
+      fix: "Use yaml.safe_load(...) instead of yaml.load(...)."
+    patterns:
+      - pattern: yaml.load($X)
+
+  - id: drag0n-py-jinja2-autoescape-off
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A jinja2 Environment is built without autoescaping (or with it disabled),
+      which can expose templates to cross-site scripting. Enable autoescape, or
+      prefer Flask's render_template() with .html templates.
+    metadata:
+      cwe: ["CWE-79: Cross-site Scripting (XSS)"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: jinja2.Environment(...)
+          - pattern: Environment(...)
+      - pattern-not: jinja2.Environment(..., autoescape=True, ...)
+      - pattern-not: Environment(..., autoescape=True, ...)
+      - pattern-not: jinja2.Environment(..., autoescape=select_autoescape(...), ...)
+      - pattern-not: Environment(..., autoescape=select_autoescape(...), ...)
+      - pattern-not: jinja2.Environment(..., autoescape=jinja2.select_autoescape(...), ...)
+      - pattern-not: Environment(..., autoescape=jinja2.select_autoescape(...), ...)
+
+  # ---- Python: configuration / transport ---------------------------------
+  - id: drag0n-py-flask-debug-true
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Running Flask with debug=True exposes the interactive Werkzeug debugger,
+      which allows remote code execution if reachable. Never enable debug in
+      production.
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      confidence: HIGH
+    patterns:
+      - pattern: $APP.run(..., debug=True, ...)
+
+  - id: drag0n-py-requests-verify-false
+    languages: [python]
+    severity: WARNING
+    message: >-
+      TLS certificate verification is disabled (verify=False), exposing the
+      request to man-in-the-middle attacks. Remove verify=False or pin a CA
+      bundle.
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: requests.get(..., verify=False, ...)
+          - pattern: requests.post(..., verify=False, ...)
+          - pattern: requests.put(..., verify=False, ...)
+          - pattern: requests.delete(..., verify=False, ...)
+          - pattern: requests.patch(..., verify=False, ...)
+          - pattern: requests.request(..., verify=False, ...)
+          - pattern: requests.Session(...).request(..., verify=False, ...)
+
+  # ---- JavaScript / TypeScript -------------------------------------------
+  - id: drag0n-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval()/new Function() on a non-literal executes arbitrary code. Avoid
+      dynamic evaluation; parse data with JSON.parse and dispatch explicitly.
+    metadata:
+      cwe: ["CWE-95: Eval Injection"]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: new Function(...)
+      - pattern-not: eval("...")
+
+  - id: drag0n-js-innerhtml-assignment
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Assigning to innerHTML/outerHTML with a non-literal value can inject
+      script and cause XSS. Use textContent, or sanitise the HTML before
+      insertion.
+    metadata:
+      cwe: ["CWE-79: Cross-site Scripting (XSS)"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $V
+          - pattern: $EL.outerHTML = $V
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.outerHTML = "..."
+
+  - id: drag0n-js-child-process-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      child_process.exec() runs a command string through the shell; interpolated
+      values can inject commands. Use execFile()/spawn() with an argument array.
+    metadata:
+      cwe: ["CWE-78: OS Command Injection"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec(...)
+          - pattern: cp.exec(...)
+          - pattern: exec(`...`)
+      - pattern-not: child_process.exec("...")
+      - pattern-not: cp.exec("...")
+
+  - id: drag0n-js-document-write
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      document.write() with a non-literal value can inject markup/script and
+      cause XSS. Build DOM nodes and set textContent instead.
+    metadata:
+      cwe: ["CWE-79: Cross-site Scripting (XSS)"]
+      confidence: LOW
+    patterns:
+      - pattern: document.write(...)
+      - pattern-not: document.write("...")

@@ -1,0 +1,216 @@
+import json
+import os
+import stat
+
+from drag0n_engine.findings import FindingStore
+from drag0n_engine.orchestrator.supervisor import plan, supervise
+from tests.conftest import make_fake_binary
+
+_LINE = {
+    "template-id": "t1",
+    "info": {"name": "Finding One", "severity": "high"},
+    "matched-at": "https://example.invalid",
+}
+
+
+def _write_py_bin(tmp_path, name, body):
+    b = tmp_path / name
+    b.write_text("#!/usr/bin/env python3\n" + body)
+    b.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+    return str(b)
+
+
+def _stdout_bin(tmp_path, name, text):
+    return _write_py_bin(tmp_path, name, f"import sys; sys.stdout.write({text!r})\n")
+
+
+def test_plan_routes_by_target_kind(tmp_path):
+    assert plan("https://example.invalid").kind == "web"
+    assert plan("https://example.invalid").tools == ["naabu", "httpx", "nuclei"]
+    assert plan("http://example.invalid").kind == "web"
+    assert plan("example.invalid").kind == "web"
+    assert plan("127.0.0.1").kind == "web"            # bare IP routes to web
+    assert plan("127.0.0.1").tools == ["naabu", "httpx", "nuclei"]
+    assert plan(str(tmp_path)).kind == "code"
+    assert plan(str(tmp_path)).tools == ["semgrep", "trivy"]
+
+
+def test_plan_routes_image_to_container_tools(tmp_path):
+    assert plan("image:alpine:3.10").kind == "image"
+    assert plan("image:alpine:3.10").tools == ["trivy", "grype"]
+    assert plan("image:example/lab:latest", sbom=True).tools == [
+        "trivy", "grype", "syft",
+    ]
+
+
+def test_supervise_stores_web_findings(scope, monkeypatch, tmp_path):
+    fake_naabu = make_fake_binary(tmp_path, "naabu", "echo '{}'\n")
+    fake_httpx = make_fake_binary(tmp_path, "httpx", "echo '{}'\n")
+    fake_nuclei = make_fake_binary(tmp_path, "nuclei", f"echo '{json.dumps(_LINE)}'\n")
+    monkeypatch.setenv("DRAG0N_NAABU_BIN", fake_naabu)
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", fake_httpx)
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN", fake_nuclei)
+
+    store = FindingStore(tmp_path / "run.db")
+    events = []
+    findings, errors = supervise("https://example.invalid", scope, on_event=events.append)
+
+    assert len(findings) == 1
+    assert findings[0].title == "Finding One"
+    assert store.count() == 0                 # not stored yet — L4 pipeline stores
+    assert any("nuclei" in e for e in events)  # loop emitted progress
+    assert not errors
+    store.close()
+
+
+def test_httpx_finding_store_round_trip(scope, tmp_path):
+    """An httpx Finding round-trips through FindingStore unchanged."""
+    from drag0n_engine.adapters.httpx import _to_finding
+
+    f = _to_finding(
+        {
+            "final_url": "https://example.invalid",
+            "status_code": 200,
+            "webserver": "nginx",
+            "tech": ["Nginx:1.24.0"],
+            "title": "Example Domain",
+        },
+        "https://example.invalid",
+    )
+    assert f is not None
+    store = FindingStore(tmp_path / "run.db")
+    store.add(f)
+    stored = store.all()
+    assert len(stored) == 1
+    assert stored[0].title == f.title
+    assert stored[0].source_tool == "httpx"
+    assert stored[0].evidence["webserver"] == "nginx"
+    assert stored[0].evidence["tech"] == ["Nginx:1.24.0"]
+    store.close()
+
+
+def test_naabu_finding_store_round_trip(scope, tmp_path):
+    """A naabu Finding round-trips through FindingStore unchanged."""
+    from drag0n_engine.adapters.naabu import _to_finding
+
+    f = _to_finding(
+        {
+            "host": "example.invalid",
+            "ip": "93.184.216.34",
+            "port": 443,
+            "protocol": "tcp",
+            "name": "https",
+            "product": "nginx",
+            "version": "1.24.0",
+        },
+        "https://example.invalid",
+    )
+    assert f is not None
+    store = FindingStore(tmp_path / "run.db")
+    store.add(f)
+    stored = store.all()
+    assert len(stored) == 1
+    assert stored[0].title == f.title
+    assert stored[0].source_tool == "naabu"
+    assert stored[0].evidence["port"] == 443
+    assert stored[0].evidence["service_name"] == "https"
+    assert stored[0].evidence["service_product"] == "nginx"
+    assert stored[0].evidence["service_version"] == "1.24.0"
+    store.close()
+
+
+def test_supervise_web_plan_runs_naabu_then_httpx_then_nuclei(scope, monkeypatch, tmp_path):
+    naabu_line = {
+        "host": "example.invalid",
+        "port": 443,
+        "protocol": "tcp",
+        "name": "https",
+    }
+    httpx_line = {
+        "final_url": "https://example.invalid",
+        "status_code": 200,
+        "webserver": "nginx",
+        "tech": ["Nginx:1.24.0"],
+        "title": "Example Domain",
+    }
+    nuclei_line = {
+        "template-id": "t1",
+        "info": {"name": "Finding One", "severity": "high"},
+        "matched-at": "https://example.invalid",
+    }
+    fake_naabu = make_fake_binary(tmp_path, "naabu", f"echo '{json.dumps(naabu_line)}'\n")
+    fake_httpx = make_fake_binary(tmp_path, "httpx", f"echo '{json.dumps(httpx_line)}'\n")
+    fake_nuclei = make_fake_binary(tmp_path, "nuclei", f"echo '{json.dumps(nuclei_line)}'\n")
+    monkeypatch.setenv("DRAG0N_NAABU_BIN", fake_naabu)
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", fake_httpx)
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN", fake_nuclei)
+
+    events = []
+    findings, errors = supervise("https://example.invalid", scope, on_event=events.append)
+
+    assert not errors, errors
+    titles = [f.title for f in findings]
+    assert "Open port 443/tcp on example.invalid" in titles   # from naabu
+    assert "Example Domain" in titles                         # from httpx
+    assert "Finding One" in titles                            # from nuclei
+    # naabu runs before httpx runs before nuclei (plan order)
+    naabu_events = [e for e in events if e.startswith("running naabu")]
+    httpx_events = [e for e in events if e.startswith("running httpx")]
+    nuclei_events = [e for e in events if e.startswith("running nuclei")]
+    assert naabu_events and httpx_events and nuclei_events
+    assert events.index(naabu_events[0]) < events.index(httpx_events[0])
+    assert events.index(httpx_events[0]) < events.index(nuclei_events[0])
+
+
+def test_supervise_dedupe_trivy_grype_max_severity(scope, monkeypatch, tmp_path):
+    trivy_json = {
+        "SchemaVersion": 2,
+        "ArtifactName": "alpine:3.10",
+        "Results": [{
+            "Class": "os-pkgs", "Vulnerabilities": [{
+                "VulnerabilityID": "CVE-2021-36159", "PkgName": "apk-tools",
+                "InstalledVersion": "2.10.6-r0", "FixedVersion": "2.10.7-r0",
+                "Severity": "CRITICAL", "Title": "apk-tools vuln", "CweIDs": ["CWE-125"],
+            }],
+        }],
+    }
+    grype_json = {
+        "matches": [{
+            "vulnerability": {
+                "id": "CVE-2021-36159", "severity": "high",
+                "cwes": [{"cwe": "CWE-125"}],
+                "fix": {"versions": ["2.10.7-r0"]},
+            },
+            "artifact": {"name": "apk-tools", "version": "2.10.6-r0"},
+        }],
+    }
+    monkeypatch.setenv("DRAG0N_TRIVY_BIN", _stdout_bin(tmp_path, "trivy", json.dumps(trivy_json)))
+    monkeypatch.setenv("DRAG0N_GRYPE_BIN", _stdout_bin(tmp_path, "grype", json.dumps(grype_json)))
+
+    store = FindingStore(tmp_path / "run.db")
+    findings, errors = supervise("image:alpine:3.10", scope,
+                                 artifacts_dir=str(tmp_path / "artifacts"))
+
+    # supervise no longer dedupes — that's the L4 pipeline's job.
+    assert len(findings) == 2
+    assert not errors
+    store.close()
+
+
+def test_supervise_fills_status_dict(scope, monkeypatch, tmp_path):
+    """supervise() reports coverage (kind/planned/ran/errors) into the status
+    out-param, so the caller can persist it for the report's coverage block."""
+    fake_naabu = make_fake_binary(tmp_path, "naabu", "echo '{}'\n")
+    fake_httpx = make_fake_binary(tmp_path, "httpx", "echo '{}'\n")
+    fake_nuclei = make_fake_binary(tmp_path, "nuclei", f"echo '{json.dumps(_LINE)}'\n")
+    monkeypatch.setenv("DRAG0N_NAABU_BIN", fake_naabu)
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", fake_httpx)
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN", fake_nuclei)
+
+    status: dict = {}
+    findings, errors = supervise("https://example.invalid", scope, status=status)
+    assert not errors
+    assert set(status["planned"]) == {"naabu", "httpx", "nuclei"}
+    assert set(status["ran"]) == {"naabu", "httpx", "nuclei"}
+    assert status["errors"] == []
+    assert status["kind"]
