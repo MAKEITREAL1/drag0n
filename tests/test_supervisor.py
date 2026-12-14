@@ -273,3 +273,36 @@ def test_supervise_no_subdomains_by_default(scope, monkeypatch, tmp_path):
     assert not errors
     assert "subdomains" not in status["planned"]
     assert set(status["ran"]) == {"naabu", "httpx", "nuclei"}
+
+
+def test_supervise_only_restricts_tools(scope, monkeypatch, tmp_path):
+    """--only subdomains,httpx runs just those; naabu/nuclei are recorded as
+    skipped (honest coverage), not silently dropped."""
+    from drag0n_engine.adapters import subdomains as _subs
+    monkeypatch.setenv("DRAG0N_OFFLINE", "1")
+    monkeypatch.setattr(_subs, "_default_resolver",
+                        lambda h, t: ["203.0.113.5"] if h in
+                        {"example.invalid", "portal.example.invalid"} else [])
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN",
+                       make_fake_binary(tmp_path, "httpx",
+                                        f"echo '{json.dumps({'url':'x','host':'h'})}'\n"))
+    monkeypatch.setenv("DRAG0N_NAABU_BIN", make_fake_binary(tmp_path, "naabu", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN", make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
+
+    status: dict = {}
+    _f, errors = supervise("https://example.invalid", scope, status=status,
+                           enum_subdomains=True, only={"subdomains", "httpx"})
+    assert not errors
+    assert "httpx" in status["ran"] and "subdomains" in status["ran"]
+    assert set(status["skipped"]) == {"naabu", "nuclei"}   # disclosed, not dropped
+
+
+def test_supervise_skip_removes_a_tool(scope, monkeypatch, tmp_path):
+    monkeypatch.setenv("DRAG0N_NAABU_BIN", make_fake_binary(tmp_path, "naabu", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", make_fake_binary(tmp_path, "httpx", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN", make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
+    status: dict = {}
+    supervise("https://example.invalid", scope, status=status, skip={"nuclei"})
+    assert "nuclei" in status["skipped"]
+    assert "nuclei" not in status["ran"]
+    assert "httpx" in status["ran"]

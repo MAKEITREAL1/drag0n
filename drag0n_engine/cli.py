@@ -611,6 +611,14 @@ _SEV_STYLE = {
                    "resolution + crt.sh when online, built-in/wordlist/CT-cache "
                    "offline) and probe the ones that resolve and pass scope. Set "
                    "DRAG0N_SUBS_WORDLIST / DRAG0N_SUBS_CT_CACHE for extra sources.")
+@click.option("--only", "only_tools", default=None,
+              help="Run ONLY these steps (comma-separated), e.g. --only subdomains,httpx "
+                   "for a fast recon+probe pass with no port scan or nuclei. Valid names: "
+                   "subdomains, naabu, httpx, nuclei, semgrep, trivy, grype, syft, vulnhuntr. "
+                   "Deselected steps are disclosed as skipped in the report.")
+@click.option("--skip", "skip_tools", default=None,
+              help="Skip these steps (comma-separated), e.g. --skip naabu,nuclei. Same "
+                   "names as --only. Deselected steps are disclosed as skipped.")
 @click.option("--sbom", "sbom_path", default=None,
               help="Also write a CycloneDX SBOM artifact to this path (image targets only).")
 @click.option("--min-confidence", default=0.0, type=float, show_default=True,
@@ -658,7 +666,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (naabu port scan + httpx probe + nuclei), a local
@@ -729,6 +737,8 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
             on_event=lambda m: console.print(f"[dim]{m}[/]"),
             status=scan_status,
             enum_subdomains=subdomains,
+            only={t.strip() for t in only_tools.split(",") if t.strip()} if only_tools else None,
+            skip={t.strip() for t in skip_tools.split(",") if t.strip()} if skip_tools else None,
         )
     except ScopeError as e:
         err.print(f"[bold red]{e}[/]")

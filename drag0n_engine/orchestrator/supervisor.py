@@ -100,6 +100,8 @@ def supervise(
     on_event: Optional[Callable[[str], None]] = None,
     status: Optional[dict] = None,
     enum_subdomains: bool = False,
+    only: Optional[set] = None,
+    skip: Optional[set] = None,
 ) -> tuple[list[Finding], list[str]]:
     """Run the plan for `target`, collect findings from each tool.
 
@@ -135,14 +137,27 @@ def supervise(
     ran: list[str] = []
     skipped: list[str] = []
 
+    # Tool selection (--only / --skip). A step is deselected when `only` is set
+    # and it isn't listed, or when it appears in `skip`. "subdomains" is a valid
+    # selector name even though it isn't in p.tools. Deselected planned tools are
+    # recorded in `skipped` so coverage stays honest (the report discloses them).
+    def _selected(name: str) -> bool:
+        if only and name not in only:
+            return False
+        if skip and name in skip:
+            return False
+        return True
+
     # RECON pre-pass: for a web target, discover in-scope subdomains and add
     # them to the probe set, so the box that actually carries the finding is
     # visited (not only the apex). Passive + scope-filtered; see
     # adapters/subdomains.py. Off unless the caller opts in (the scan CLI does).
     web_targets: list[str] = [target]
-    sub_planned = False
-    if enum_subdomains and p.kind == "web":
-        sub_planned = True
+    sub_requested = enum_subdomains and p.kind == "web"
+    if sub_requested and not _selected("subdomains"):
+        skipped.append("subdomains")
+        log("subdomains: skipped (tool selection)")
+    elif sub_requested:
         from ..adapters import subdomains as _subs
         log("running subdomains ...")
         try:
@@ -159,6 +174,12 @@ def supervise(
             log(f"subdomains: ERROR — {exc}")
 
     for tool in p.tools:
+        # Deselected by --only/--skip: record it so the report discloses it
+        # wasn't run (honest coverage), then move on.
+        if not _selected(tool):
+            skipped.append(tool)
+            log(f"{tool}: skipped (tool selection)")
+            continue
         # vulnhuntr is Python-only and billable; skip it when there's no Python.
         if tool == "vulnhuntr" and not _has_python(target):
             skipped.append(tool)
@@ -189,7 +210,7 @@ def supervise(
     if status is not None:
         status.update({
             "kind": p.kind,
-            "planned": (["subdomains"] if sub_planned else []) + list(p.tools),
+            "planned": (["subdomains"] if sub_requested else []) + list(p.tools),
             "ran": ran,
             "skipped": skipped,
             "errors": list(tool_errors),

@@ -155,18 +155,26 @@ class Scope:
 
     @staticmethod
     def _parse_rate(s):
+        # Accept human forms: "5/second", "5 per second", "5 requests/second",
+        # "20 rps", "100 second", "60 minute", "1000 hour". Pull the leading
+        # integer and detect the unit keyword anywhere in the rest; default to
+        # per-second when a number is given with no recognizable unit. Only a
+        # string with no number at all falls back to the conservative 2/s.
+        import re as _re
         try:
-            n, unit = s.split()
-            n = int(n)
-            if unit.startswith("second"):
-                return n, 1.0
-            if unit.startswith("minute"):
-                return n, 60.0
-            if unit.startswith("hour"):
+            m = _re.search(r"\d+", str(s))
+            if not m:
+                return 2, 1.0
+            n = int(m.group())
+            rest = str(s)[m.end():].lower()
+            if "hour" in rest:
                 return n, 3600.0
+            if "min" in rest:
+                return n, 60.0
+            # "second", "sec", "/s", "rps", or nothing -> per second
+            return n, 1.0
         except Exception:
-            pass
-        return 2, 1.0
+            return 2, 1.0
 
     def killed(self):
         sfile = self.run_dir / "STOP"
@@ -236,6 +244,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass  # quiet; audit.jsonl is the record
+
+    def handle(self):
+        # A client (httpx/nuclei) dropping its TCP connection after a tunnel
+        # closes is normal and not an error — swallow the reset instead of
+        # letting socketserver dump a traceback per connection.
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _deny(self, code, body, headers=None):
         data = body.encode("utf-8")
