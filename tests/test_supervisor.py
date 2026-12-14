@@ -26,11 +26,11 @@ def _stdout_bin(tmp_path, name, text):
 
 def test_plan_routes_by_target_kind(tmp_path):
     assert plan("https://example.invalid").kind == "web"
-    assert plan("https://example.invalid").tools == ["naabu", "httpx", "nuclei"]
+    assert plan("https://example.invalid").tools == ["naabu", "httpx", "banner", "nuclei"]
     assert plan("http://example.invalid").kind == "web"
     assert plan("example.invalid").kind == "web"
     assert plan("127.0.0.1").kind == "web"            # bare IP routes to web
-    assert plan("127.0.0.1").tools == ["naabu", "httpx", "nuclei"]
+    assert plan("127.0.0.1").tools == ["naabu", "httpx", "banner", "nuclei"]
     assert plan(str(tmp_path)).kind == "code"
     assert plan(str(tmp_path)).tools == ["semgrep", "trivy"]
 
@@ -146,7 +146,11 @@ def test_supervise_web_plan_runs_naabu_then_httpx_then_nuclei(scope, monkeypatch
     monkeypatch.setenv("DRAG0N_NUCLEI_BIN", fake_nuclei)
 
     events = []
-    findings, errors = supervise("https://example.invalid", scope, on_event=events.append)
+    # banner probe needs a live scope proxy; inject a no-op fetch so this test
+    # (about naabu/httpx/nuclei ordering) needs no network.
+    findings, errors = supervise(
+        "https://example.invalid", scope, on_event=events.append,
+        tool_opts={"banner": {"fetch": lambda *a, **k: (404, None, "")}})
 
     assert not errors, errors
     titles = [f.title for f in findings]
@@ -208,10 +212,12 @@ def test_supervise_fills_status_dict(scope, monkeypatch, tmp_path):
     monkeypatch.setenv("DRAG0N_NUCLEI_BIN", fake_nuclei)
 
     status: dict = {}
-    findings, errors = supervise("https://example.invalid", scope, status=status)
+    findings, errors = supervise(
+        "https://example.invalid", scope, status=status,
+        tool_opts={"banner": {"fetch": lambda *a, **k: (404, None, "")}})
     assert not errors
-    assert set(status["planned"]) == {"naabu", "httpx", "nuclei"}
-    assert set(status["ran"]) == {"naabu", "httpx", "nuclei"}
+    assert set(status["planned"]) == {"naabu", "httpx", "banner", "nuclei"}
+    assert set(status["ran"]) == {"naabu", "httpx", "banner", "nuclei"}
     assert status["errors"] == []
     assert status["kind"]
 
@@ -241,7 +247,8 @@ def test_supervise_subdomain_prepass_expands_probe_set(scope, monkeypatch, tmp_p
     events, status = [], {}
     findings, errors = supervise("https://example.invalid", scope,
                                  on_event=events.append, status=status,
-                                 enum_subdomains=True)
+                                 enum_subdomains=True,
+                                 tool_opts={"banner": {"fetch": lambda *a, **k: (404, None, "")}})
 
     assert not errors, errors
     # the discovered subdomain is reported as an informational finding
@@ -269,10 +276,12 @@ def test_supervise_no_subdomains_by_default(scope, monkeypatch, tmp_path):
     monkeypatch.setenv("DRAG0N_NUCLEI_BIN",
                        make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
     status: dict = {}
-    _f, errors = supervise("https://example.invalid", scope, status=status)
+    _f, errors = supervise(
+        "https://example.invalid", scope, status=status,
+        tool_opts={"banner": {"fetch": lambda *a, **k: (404, None, "")}})
     assert not errors
     assert "subdomains" not in status["planned"]
-    assert set(status["ran"]) == {"naabu", "httpx", "nuclei"}
+    assert set(status["ran"]) == {"naabu", "httpx", "banner", "nuclei"}
 
 
 def test_supervise_only_restricts_tools(scope, monkeypatch, tmp_path):
@@ -294,7 +303,8 @@ def test_supervise_only_restricts_tools(scope, monkeypatch, tmp_path):
                            enum_subdomains=True, only={"subdomains", "httpx"})
     assert not errors
     assert "httpx" in status["ran"] and "subdomains" in status["ran"]
-    assert set(status["skipped"]) == {"naabu", "nuclei"}   # disclosed, not dropped
+    # naabu, nuclei and banner are all deselected -> disclosed as skipped
+    assert set(status["skipped"]) == {"naabu", "nuclei", "banner"}
 
 
 def test_supervise_skip_removes_a_tool(scope, monkeypatch, tmp_path):
@@ -302,7 +312,8 @@ def test_supervise_skip_removes_a_tool(scope, monkeypatch, tmp_path):
     monkeypatch.setenv("DRAG0N_HTTPX_BIN", make_fake_binary(tmp_path, "httpx", "echo '{}'\n"))
     monkeypatch.setenv("DRAG0N_NUCLEI_BIN", make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
     status: dict = {}
-    supervise("https://example.invalid", scope, status=status, skip={"nuclei"})
+    supervise("https://example.invalid", scope, status=status, skip={"nuclei"},
+              tool_opts={"banner": {"fetch": lambda *a, **k: (404, None, "")}})
     assert "nuclei" in status["skipped"]
     assert "nuclei" not in status["ran"]
     assert "httpx" in status["ran"]

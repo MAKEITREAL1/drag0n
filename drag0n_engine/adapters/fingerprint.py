@@ -82,6 +82,13 @@ def extract_from_evidence(evidence: dict) -> list[Fingerprint]:
     any ``body``/``banner`` text. Safe on partial/missing keys."""
     if not isinstance(evidence, dict):
         return []
+    out: list[Fingerprint] = []
+    # An explicit, already-parsed (product, version) — e.g. the banner adapter
+    # resolved it from an error page — is trusted directly, no re-parsing.
+    ep, ev = evidence.get("product"), evidence.get("version")
+    if isinstance(ep, str) and isinstance(ev, str) and ep and ev:
+        out.append(Fingerprint(product=ep, version=ev,
+                               evidence=str(evidence.get("banner") or f"{ep} {ev}")))
     texts: list[str] = []
     for key in ("webserver", "banner", "body", "title"):
         val = evidence.get(key)
@@ -90,4 +97,9 @@ def extract_from_evidence(evidence: dict) -> list[Fingerprint]:
     tech = evidence.get("tech")
     if isinstance(tech, list):
         texts.extend(str(t) for t in tech if t)
-    return extract(*texts)
+    seen = {(f.product, f.version) for f in out}
+    for f in extract(*texts):
+        if (f.product, f.version) not in seen:
+            seen.add((f.product, f.version))
+            out.append(f)
+    return out

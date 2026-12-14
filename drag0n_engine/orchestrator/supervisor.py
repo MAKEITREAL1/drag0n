@@ -48,7 +48,7 @@ def plan(target: str, deep: bool = False, sbom: bool = False) -> Plan:
         if sbom:
             tools.append("syft")       # SBOM artifact for the code target
         return Plan(target=target, kind="code", tools=tools)
-    return Plan(target=target, kind="web", tools=["naabu", "httpx", "nuclei"])
+    return Plan(target=target, kind="web", tools=["naabu", "httpx", "banner", "nuclei"])
 
 
 def _has_python(path: str) -> bool:
@@ -70,6 +70,9 @@ def _dispatch(tool: str, target: str, scope: Scope, **opts) -> list[Finding]:
     if tool == "naabu":
         from ..adapters import naabu
         return naabu.run(target, scope, **opts)
+    if tool == "banner":
+        from ..adapters import banner
+        return banner.run(target, scope, **opts)
     if tool == "semgrep":
         from ..adapters import semgrep
         return semgrep.run(target, scope, **opts)
