@@ -611,6 +611,14 @@ _SEV_STYLE = {
                    "resolution + crt.sh when online, built-in/wordlist/CT-cache "
                    "offline) and probe the ones that resolve and pass scope. Set "
                    "DRAG0N_SUBS_WORDLIST / DRAG0N_SUBS_CT_CACHE for extra sources.")
+@click.option("--proxy", "proxy_mode", type=click.Choice(["auto", "none"]), default="none",
+              show_default=True,
+              help="'auto' starts the scope-enforcing proxy for you (web targets): it "
+                   "serializes your scope, runs tools/scope_proxy.py on a free local "
+                   "port bound to the run dir, routes httpx/nuclei/banner through it, "
+                   "and stops it when done — one command instead of a second terminal. "
+                   "'none' (default) expects DRAG0N_HTTP_PROXY to point at a proxy you "
+                   "started. Scope enforcement is identical either way.")
 @click.option("--only", "only_tools", default=None,
               help="Run ONLY these steps (comma-separated), e.g. --only subdomains,httpx "
                    "for a fast recon+probe pass with no port scan or nuclei. Valid names: "
@@ -666,7 +674,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (naabu port scan + httpx probe + nuclei), a local
@@ -730,21 +738,35 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
     if sbom_path:
         tool_opts["syft"] = {"sbom_path": sbom_path}
     scan_status: dict = {}
+    # --proxy auto: start the scope-enforcing proxy ourselves for a web target
+    # and route the probes through it for the length of the scan. No-op for code
+    # or image targets (they don't use the HTTP proxy).
+    import contextlib as _ctx
+    if proxy_mode == "auto" and not looks_like_path(target) and not target.startswith("image:"):
+        from .autoproxy import scope_proxy_process
+        proxy_cm = scope_proxy_process(sc, run_dir,
+                                       on_event=lambda m: console.print(f"[dim]{m}[/]"))
+    else:
+        proxy_cm = _ctx.nullcontext()
     try:
-        findings, tool_errors = supervise(
-            target, sc, tool_opts=tool_opts, deep=deep, sbom=bool(sbom_path),
-            artifacts_dir=artifacts_dir,
-            on_event=lambda m: console.print(f"[dim]{m}[/]"),
-            status=scan_status,
-            enum_subdomains=subdomains,
-            only={t.strip() for t in only_tools.split(",") if t.strip()} if only_tools else None,
-            skip={t.strip() for t in skip_tools.split(",") if t.strip()} if skip_tools else None,
-        )
+        with proxy_cm:
+            findings, tool_errors = supervise(
+                target, sc, tool_opts=tool_opts, deep=deep, sbom=bool(sbom_path),
+                artifacts_dir=artifacts_dir,
+                on_event=lambda m: console.print(f"[dim]{m}[/]"),
+                status=scan_status,
+                enum_subdomains=subdomains,
+                only={t.strip() for t in only_tools.split(",") if t.strip()} if only_tools else None,
+                skip={t.strip() for t in skip_tools.split(",") if t.strip()} if skip_tools else None,
+            )
     except ScopeError as e:
         err.print(f"[bold red]{e}[/]")
         sys.exit(1)
     except FileNotFoundError as e:
         err.print(f"[bold red]Tool not installed:[/] {e}")
+        sys.exit(3)
+    except RuntimeError as e:   # e.g. --proxy auto could not start the proxy
+        err.print(f"[bold red]{e}[/]")
         sys.exit(3)
 
     # Persist scan coverage to the run dir NOW, before any later step can exit,
