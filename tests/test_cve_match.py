@@ -157,3 +157,22 @@ def test_correlate_findings_grype_unavailable_is_best_effort(monkeypatch):
     monkeypatch.setattr(cve_match._grype, "is_available", lambda: False)
     out = cve_match.correlate_findings([_httpx_finding("nginx/1.18.0")])
     assert out == []
+
+
+def test_correlate_findings_swallows_timeout_and_os_errors(monkeypatch):
+    # A grype hang (TimeoutExpired) or a disk error inside match() must never
+    # abort the scan — correlate_findings returns [] instead of raising.
+    import subprocess as _sp
+    from drag0n_engine.adapters import cve_match as _cm
+
+    def boom_timeout(*a, **k):
+        raise _sp.TimeoutExpired(cmd="grype", timeout=1)
+
+    monkeypatch.setattr(_cm, "match", boom_timeout)
+    assert _cm.correlate_findings([_httpx_finding("Apache Tomcat/9.0.91")]) == []
+
+    def boom_oserror(*a, **k):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(_cm, "match", boom_oserror)
+    assert _cm.correlate_findings([_httpx_finding("Apache Tomcat/9.0.91")]) == []

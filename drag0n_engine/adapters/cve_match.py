@@ -270,6 +270,15 @@ def correlate_findings(scan_findings, *, artifacts_dir: Optional[str] = None,
             out.extend(match(fpr.product, fpr.version,
                              artifacts_dir=artifacts_dir, on_event=on_event))
         except RuntimeError as exc:
+            # grype/DB unavailable — it won't help to try more fingerprints.
             log(f"correlation skipped ({exc})")
-            break   # grype/DB unavailable — stop, don't retry per fingerprint
+            break
+        except (subprocess.SubprocessError, OSError) as exc:
+            # a grype hang (TimeoutExpired) or a disk/permission error on this
+            # one version — skip just this fingerprint and keep going.
+            log(f"correlation skipped for {fpr.product} {fpr.version} ({exc})")
+            continue
+        except Exception as exc:   # never let correlation abort the scan
+            log(f"correlation error for {fpr.product} {fpr.version} ({exc})")
+            break
     return out
