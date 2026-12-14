@@ -225,6 +225,21 @@ METHODOLOGY = {
     "ar": "أُنتج هذا التقييم عبر خطّ معالجة drag0n الحتمي: الاستطلاع واكتشاف الأصول، ترتيب النتائج، الاستهداف الموجَّه، و—عند التصريح—تأكيد الاستغلال ضمن النطاق. تُوجَّه كل حركة المرور نحو الهدف عبر وكيل يفرض النطاق؛ ولا تُعَدّ النتيجة مؤكَّدة إلا عند الحصول على إثبات حقيقي قابل لإعادة الإنتاج. الأدوات المستخدمة في هذا التشغيل: {tools}.",
 }
 
+# Per-technique "how these were found" notes, appended to the methodology
+# section ONLY when a finding of that kind is present in the report. Each keeps
+# the honest-verification framing legible: version-CVE and subdomain findings
+# are leads, not confirmed exploitable vulnerabilities.
+HOW_FOUND = {
+    "version-cve": {
+        "en": "**Version-based CVE matches.** Some findings were produced by matching a product version the target disclosed (Server header, technology fingerprint, or error-page banner) against a local vulnerability database. These are **candidate** findings: a version match means the target *may* be affected, but applicability is configuration-dependent and no exploitation was attempted. Treat each as a lead to verify against the specific deployment, not as a confirmed vulnerability.",
+        "ar": "**مطابقات CVE المبنية على الإصدار.** نُتجت بعض النتائج عن مطابقة إصدار منتج أفصح عنه الهدف (ترويسة Server، أو بصمة التقنية، أو شعار صفحة الخطأ) مع قاعدة بيانات ثغرات محلية. هذه نتائج **مرشّحة**: تطابق الإصدار يعني أن الهدف *قد* يكون متأثراً، لكن قابلية الانطباق تعتمد على الإعداد ولم تُجرَ أي محاولة استغلال. تُعامَل كل منها كدليل يجب التحقق منه على النشر المحدد، لا كثغرة مؤكَّدة.",
+    },
+    "subdomain": {
+        "en": "**Subdomain discovery.** The probe set was expanded with subdomains discovered passively (DNS resolution of common names and, when online, certificate-transparency records). Only hosts that resolved **and** fell within the authorized scope were probed; no speculative or out-of-scope host was contacted.",
+        "ar": "**اكتشاف النطاقات الفرعية.** وُسِّعت مجموعة الفحص بنطاقات فرعية اكتُشفت بشكل سلبي (تحليل DNS للأسماء الشائعة، وعند الاتصال سجلات شفافية الشهادات). لم تُفحَص إلا المضيفات التي تم تحليلها **و** تقع ضمن النطاق المصرَّح به؛ ولم يُتَّصل بأي مضيف تخميني أو خارج النطاق.",
+    },
+}
+
 # >>> KEEP-ENGLISH GLOSSARY — terms that stay in English even in the Arabic
 # report (drag0n never translates these). This is the authoritative list and is
 # YOURS to curate: add any term Yemeni students expect to read in English.

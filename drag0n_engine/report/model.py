@@ -264,6 +264,7 @@ class FindingRow:
     references: list = field(default_factory=list)  # [{label, url|None}] verbatim ids
     cvss: Optional[dict] = None        # {score, vector, version} only if tool-provided
     kind: str = "vuln"                 # "vuln" | "hardening" — selects impact wording
+    evidence_type: str = ""            # verbatim ev["type"] (e.g. "version-cve", "subdomain")
 
 
 @dataclass
@@ -428,6 +429,7 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
             references=references(ev, f),
             cvss=cvss_info(ev),
             kind=finding_kind(ev),
+            evidence_type=(ev.get("type") or ""),
         ))
 
     return ReportModel(

@@ -243,3 +243,53 @@ def test_report_discloses_failure_even_with_zero_findings(tmp_path):
         assert lx["coverage_incomplete"] in md, f"{lang} md hid the failure"
         assert "naabu" in md and "nuclei" in md
         assert lx["scan_coverage"] in html and "naabu" in html
+
+
+def _seed_methodology_run(tmp_path, with_notes=True):
+    rd = tmp_path / "runs" / "rм"
+    (rd / "findings").mkdir(parents=True)
+    findings = [
+        Finding(title="SQL injection", target="http://shop.invalid/login",
+                source_tool="nuclei", evidence={"type": "http"}, cwe="CWE-89",
+                severity="critical", confidence=0.9, status="candidate", run_id="rм"),
+    ]
+    if with_notes:
+        findings += [
+            Finding(title="CVE-2025-24813 in tomcat 9.0.91",
+                    target="portal.shop.invalid", source_tool="grype",
+                    evidence={"type": "version-cve", "cpe": "cpe:2.3:a:apache:tomcat:9.0.91:*:*:*:*:*:*:*"},
+                    cwe="CWE-502", severity="high", confidence=0.5, status="candidate",
+                    run_id="rм"),
+            Finding(title="Subdomain in scope: portal.shop.invalid",
+                    target="portal.shop.invalid", source_tool="subdomains",
+                    evidence={"type": "subdomain", "host": "portal.shop.invalid"},
+                    severity="informational", confidence=0.6, status="candidate",
+                    run_id="rм"),
+        ]
+    for f in findings:
+        (rd / "findings" / f"{f.id.upper()}.json").write_text(
+            json.dumps(f.to_runner_dict(), indent=2), encoding="utf-8")
+    (rd / "scope.json").write_text(
+        json.dumps({"engagement": "e", "target": "shop.invalid",
+                    "in_scope": ["shop.invalid"]}), encoding="utf-8")
+    return rd
+
+
+def test_methodology_notes_present_for_version_cve_and_subdomain(tmp_path):
+    rd = _seed_methodology_run(tmp_path, with_notes=True)
+    model = extract_model_from_run_dir(rd)
+    for lang in ("en", "ar"):
+        md = render_markdown(model, lang)
+        html = render_html(model, lang)
+        vc = i18n.HOW_FOUND["version-cve"][lang].split("**")[1]   # the bold label
+        sd = i18n.HOW_FOUND["subdomain"][lang].split("**")[1]
+        assert vc in md and vc in html, (lang, "version-cve note missing")
+        assert sd in md and sd in html, (lang, "subdomain note missing")
+
+
+def test_methodology_notes_absent_when_no_such_findings(tmp_path):
+    rd = _seed_methodology_run(tmp_path, with_notes=False)
+    model = extract_model_from_run_dir(rd)
+    md = render_markdown(model, "en")
+    assert i18n.HOW_FOUND["version-cve"]["en"].split("**")[1] not in md
+    assert i18n.HOW_FOUND["subdomain"]["en"].split("**")[1] not in md

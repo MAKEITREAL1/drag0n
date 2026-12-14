@@ -239,6 +239,16 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
         p.append(f"<p><b>{_escape(lx['images'])}:</b> {', '.join(_escape(x) for x in model.images)}</p>")
     p.append(f"<p>{_escape(i18n.METHODOLOGY[lang_key].format(tools='drag0n_engine.operator, ' + ', '.join(model.tools)))}</p>")
     p.append(f"<p>{_escape(lx['confidence_note'])}</p>")
+    # Per-technique "how these were found" notes — only for kinds present.
+    # Render **bold** markers as <strong>. (honest-verification invariant.)
+    _present = {getattr(f, "evidence_type", "") for f in model.findings}
+    for _et in ("version-cve", "subdomain"):
+        if _et in _present:
+            _note = i18n.HOW_FOUND[_et].get(lang_key, i18n.HOW_FOUND[_et]["en"])
+            _segs = _escape(_note).split("**")
+            _html = "".join(f"<strong>{s}</strong>" if i % 2 else s
+                            for i, s in enumerate(_segs))
+            p.append(f"<p>{_html}</p>")
     # Scan coverage — disclose any scanner that errored so an incomplete scan is
     # never presented as complete. (honest-verification invariant.)
     if ss:

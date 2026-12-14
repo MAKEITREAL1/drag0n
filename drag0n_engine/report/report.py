@@ -153,6 +153,14 @@ def _render(model: ReportModel, lang: str = "en") -> str:
     lines.append(i18n.METHODOLOGY[lang_key].format(
         tools="drag0n_engine.operator, " + ", ".join(model.tools)) + "\n")
     lines.append(f"\n{lx['confidence_note']}\n")
+    # Per-technique "how these were found" notes — only for kinds present, so a
+    # reader understands version-CVE and subdomain findings are leads, not
+    # confirmed exploitable vulns. (honest-verification invariant.)
+    _present = {getattr(f, "evidence_type", "") for f in model.findings}
+    for _et in ("version-cve", "subdomain"):
+        if _et in _present:
+            _note = i18n.HOW_FOUND[_et].get(lang_key, i18n.HOW_FOUND[_et]["en"])
+            lines.append(f"\n{_note}\n")
     # Scan coverage — disclose any scanner that errored, so an incomplete scan is
     # never presented as complete. (honest-verification invariant.)
     lines += _coverage_md(model, lx)
