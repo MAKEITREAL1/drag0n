@@ -128,6 +128,18 @@ def _render(model: ReportModel, lang: str = "en") -> str:
     lines.append("\n")
     lines.append(f"> {lx['severity_note']}\n\n")
 
+    # Priority callout — known-exploited (CISA KEV) and high-EPSS lead the triage,
+    # so the operator patches what's actually being exploited first.
+    if model.kev_count or model.high_epss_count:
+        bits = []
+        if model.kev_count:
+            lead = ", ".join(str(c) for c in model.kev_cves[:10])
+            more = "" if len(model.kev_cves) <= 10 else f" (+{len(model.kev_cves) - 10})"
+            bits.append(f"**{model.kev_count}** {lx['kev_summary']}: {lead}{more}")
+        if model.high_epss_count:
+            bits.append(f"**{model.high_epss_count}** {lx['epss_summary']}")
+        lines.append(f"> ⚠ **{lx['priority']}:** " + "; ".join(bits) + "\n\n")
+
     lines.append(f"- **{lx['llm_verified']}:** {model.verified}\n")
     if model.verified:
         lines.append("  - " + ", ".join(
@@ -198,6 +210,10 @@ def _render(model: ReportModel, lang: str = "en") -> str:
                 sev_line += f" — **{lx['f_cvss']}:** {' '.join(parts)}{ver}"
         lines.append(sev_line + "\n")
         lines.append(f"- **{lx['f_confidence']}:** {r.confidence:.2f}\n")
+        if r.kev:
+            lines.append(f"- ⚠ **{lx['kev_flag']}**\n")
+        if r.epss is not None:
+            lines.append(f"- **{lx['epss_label']}:** {r.epss:.2f} ({r.epss * 100:.0f}%)\n")
         lines.append(f"- **{lx['f_status']}:** {i18n.enum(r.status, lang, i18n.STATUS_AR)}\n")
         lines.append(f"- **{lx['f_source']}:** {r.source_tool}\n")
         if g["count"] == 1:

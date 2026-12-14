@@ -102,10 +102,15 @@ def _finding_html(r: FindingRow, lang: str, lx: dict, run_id: str,
 
     if count == 1:
         rows.append(f'<p class="meta-row"><b>{_escape(lx["f_id"])}:</b> <code>{_escape(r.id)}</code></p>')
+    _prio = ""
+    if getattr(r, "kev", False):
+        _prio += f'  <b>⚠ {_escape(lx["kev_flag"])}</b>'
+    if getattr(r, "epss", None) is not None:
+        _prio += f'  <b>{_escape(lx["epss_label"])}:</b> {r.epss:.2f} ({r.epss * 100:.0f}%)'
     rows.append(f'<p class="meta-row"><b>{_escape(lx["f_severity"])}:</b> {sev_txt}  '
                 f'<b>{_escape(lx["f_confidence"])}:</b> {r.confidence:.2f}  '
                 f'<b>{_escape(lx["f_status"])}:</b> {_escape(i18n.enum(r.status, lang, i18n.STATUS_AR))}  '
-                f'<b>{_escape(lx["f_source"])}:</b> {_escape(r.source_tool)}</p>')
+                f'<b>{_escape(lx["f_source"])}:</b> {_escape(r.source_tool)}{_prio}</p>')
     if count == 1:
         rows.append(f'<p class="meta-row"><b>{_escape(lx["f_location"])}:</b> <code>{_escape(r.location)}</code></p>')
     else:
@@ -224,6 +229,17 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
     p.append(f"<tr><td><b>{_escape(lx['total'])}</b></td><td><b>{model.total}</b></td></tr>")
     p.append("</table>")
     p.append(f'<p class="sensitive">{_escape(lx["severity_note"])}</p>')
+    # Priority callout — KEV / high-EPSS lead the triage.
+    if model.kev_count or model.high_epss_count:
+        bits = []
+        if model.kev_count:
+            lead = ", ".join(_escape(str(c)) for c in model.kev_cves[:10])
+            more = "" if len(model.kev_cves) <= 10 else f" (+{len(model.kev_cves) - 10})"
+            bits.append(f"<b>{model.kev_count}</b> {_escape(lx['kev_summary'])}: {lead}{more}")
+        if model.high_epss_count:
+            bits.append(f"<b>{model.high_epss_count}</b> {_escape(lx['epss_summary'])}")
+        p.append(f'<p class="sensitive">⚠ <b>{_escape(lx["priority"])}:</b> '
+                 + "; ".join(bits) + "</p>")
     if model.verified:
         p.append(f"<p><b>{_escape(lx['llm_verified'])}:</b> {model.verified}</p>")
     if model.needs_human_review:

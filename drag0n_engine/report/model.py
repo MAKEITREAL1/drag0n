@@ -265,6 +265,8 @@ class FindingRow:
     cvss: Optional[dict] = None        # {score, vector, version} only if tool-provided
     kind: str = "vuln"                 # "vuln" | "hardening" — selects impact wording
     evidence_type: str = ""            # verbatim ev["type"] (e.g. "version-cve", "subdomain")
+    kev: bool = False                  # CISA Known-Exploited (from the vuln DB)
+    epss: Optional[float] = None       # EPSS exploitation probability 0.0-1.0, if supplied
 
 
 @dataclass
@@ -285,6 +287,9 @@ class ReportModel:
     exploitation: Optional[dict] = None
     artifacts_dir: str = ""
     scan_status: Optional[dict] = None   # coverage: {target, planned, ran, skipped, errors}
+    kev_count: int = 0                   # # findings flagged CISA Known-Exploited
+    high_epss_count: int = 0             # # findings with EPSS >= 0.5
+    kev_cves: list = field(default_factory=list)   # KEV CVE ids, priority order
 
 
 def write_scan_status(run_dir, *, target: str, scan_status: dict) -> None:
@@ -380,6 +385,23 @@ def group_findings(rows: list) -> list:
     ]
 
 
+_EPSS_HIGH = 0.5   # EPSS >= this => flagged as high real-world exploitation probability
+
+
+def _kev(ev: dict) -> bool:
+    """True if the vuln DB marks this CVE as known-exploited (CISA KEV)."""
+    return bool((ev or {}).get("kev"))
+
+
+def _epss(ev: dict):
+    """EPSS probability (0.0-1.0) if present, else None."""
+    v = (ev or {}).get("epss")
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _model_from_findings(run_id: str, findings: list, *, engagement: str,
                          domains: list, repo_paths: list, images: list,
                          artifacts_dir: str,
@@ -387,8 +409,16 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
     """Shared core: build a ReportModel from a list of Finding + scope metadata.
     Both the FindingStore path and the run-dir path funnel through here, so the
     facts are extracted ONE way regardless of source."""
+    # Severity stays the primary order; within a band, KEV (known-exploited)
+    # findings lead, then higher EPSS, so the operator sees what to patch first.
     findings_sorted = sorted(
-        findings, key=lambda f: (-_SEV_ORDER.get(f.severity, -1), f.title),
+        findings,
+        key=lambda f: (
+            -_SEV_ORDER.get(f.severity, -1),
+            0 if _kev(f.evidence or {}) else 1,
+            -(_epss(f.evidence or {}) or 0.0),
+            f.title,
+        ),
     )
     total = len(findings_sorted)
 
@@ -399,9 +429,15 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
     verified = 0
     verdicts = {"true_positive": 0, "false_positive": 0, "uncertain": 0, "invalid": 0}
     needs_human_review = 0
+    kev_cves: list[str] = []      # CVE ids flagged known-exploited, in priority order
+    high_epss_count = 0
     rows: list[FindingRow] = []
     for f in findings_sorted:
         ev = f.evidence or {}
+        if _kev(ev):
+            kev_cves.append(ev.get("cve") or f.title)
+        if (_epss(ev) or 0.0) >= _EPSS_HIGH:
+            high_epss_count += 1
         v = verification_info(ev)
         if v:
             verified += 1
@@ -430,6 +466,8 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
             cvss=cvss_info(ev),
             kind=finding_kind(ev),
             evidence_type=(ev.get("type") or ""),
+            kev=_kev(ev),
+            epss=_epss(ev),
         ))
 
     return ReportModel(
@@ -449,6 +487,9 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
         exploitation=exploitation_summary(_audit_log_path(artifacts_dir) if artifacts_dir else ""),
         artifacts_dir=artifacts_dir,
         scan_status=scan_status,
+        kev_count=len(kev_cves),
+        high_epss_count=high_epss_count,
+        kev_cves=kev_cves,
     )
 
 

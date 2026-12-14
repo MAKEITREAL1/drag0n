@@ -293,3 +293,58 @@ def test_methodology_notes_absent_when_no_such_findings(tmp_path):
     md = render_markdown(model, "en")
     assert i18n.HOW_FOUND["version-cve"]["en"].split("**")[1] not in md
     assert i18n.HOW_FOUND["subdomain"]["en"].split("**")[1] not in md
+
+
+def _seed_kev_run(tmp_path):
+    rd = tmp_path / "runs" / "rkev"
+    (rd / "findings").mkdir(parents=True)
+    findings = [
+        Finding(title="CVE-2025-24813 — tomcat 9.0.91", target="portal.x",
+                source_tool="grype",
+                evidence={"type": "version-cve", "cve": "CVE-2025-24813",
+                          "kev": True, "epss": 0.94},
+                cwe="CWE-44", severity="critical", confidence=0.5, status="candidate",
+                run_id="rkev"),
+        Finding(title="CVE-2024-99999 — tomcat 9.0.91", target="portal.x",
+                source_tool="grype",
+                evidence={"type": "version-cve", "cve": "CVE-2024-99999",
+                          "epss": 0.02},
+                cwe="CWE-20", severity="critical", confidence=0.5, status="candidate",
+                run_id="rkev"),
+    ]
+    for f in findings:
+        (rd / "findings" / f"{f.id.upper()}.json").write_text(
+            json.dumps(f.to_runner_dict(), indent=2), encoding="utf-8")
+    (rd / "scope.json").write_text(
+        json.dumps({"engagement": "e", "target": "x", "in_scope": ["x"]}),
+        encoding="utf-8")
+    return rd
+
+
+def test_kev_epss_ranking_and_render(tmp_path):
+    rd = _seed_kev_run(tmp_path)
+    model = extract_model_from_run_dir(rd)
+    # aggregates
+    assert model.kev_count == 1
+    assert model.kev_cves == ["CVE-2025-24813"]
+    assert model.high_epss_count == 1          # 0.94 >= 0.5; 0.02 is not
+    # within the same (critical) severity, the KEV finding sorts first
+    assert model.findings[0].kev is True
+    assert model.findings[0].epss == 0.94
+    assert model.findings[1].kev is False
+    # rendered: priority callout + per-finding flags, EN and AR
+    for lang in ("en", "ar"):
+        md = render_markdown(model, lang)
+        html = render_html(model, lang)
+        assert i18n.L[lang]["priority"] in md and i18n.L[lang]["priority"] in html
+        assert "CVE-2025-24813" in md
+        assert i18n.L[lang]["kev_flag"] in md and i18n.L[lang]["epss_label"] in md
+
+
+def test_no_priority_callout_without_kev_or_epss(tmp_path):
+    # the methodology run has only plain findings -> no KEV/EPSS -> no callout
+    rd = _seed_methodology_run(tmp_path, with_notes=False)
+    model = extract_model_from_run_dir(rd)
+    assert model.kev_count == 0 and model.high_epss_count == 0
+    md = render_markdown(model, "en")
+    assert i18n.L["en"]["priority"] + ":**" not in md   # no priority line emitted
