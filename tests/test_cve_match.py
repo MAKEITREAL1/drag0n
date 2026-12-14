@@ -126,3 +126,34 @@ def test_cve_cli_writes_findings(tmp_path, monkeypatch):
     assert len(finding_files) == 2
     data = json.loads(finding_files[0].read_text())
     assert data["status"] == "candidate"
+
+
+# ---- auto-correlation from scan findings (v0.2) -----------------------------
+def _httpx_finding(webserver):
+    from drag0n_engine.findings import Finding
+    return Finding(title="Live host", target="https://x.invalid", source_tool="httpx",
+                   evidence={"type": "http", "webserver": webserver},
+                   severity="informational", confidence=0.4, status="candidate")
+
+
+def test_correlate_findings_from_disclosed_version(tmp_path, monkeypatch):
+    _fake_grype(tmp_path, monkeypatch)
+    from drag0n_engine.findings import Finding
+    scan_findings = [
+        _httpx_finding("Apache Tomcat/9.0.91"),                # versioned -> correlate
+        Finding(title="TLS", target="x.invalid:443", source_tool="nuclei",
+                evidence={"type": "http"}, severity="informational",
+                confidence=0.4, status="candidate"),           # no version -> nothing
+    ]
+    out = cve_match.correlate_findings(scan_findings, artifacts_dir=str(tmp_path / "art"))
+    assert len(out) == 2                                        # 2 CVEs from fake grype
+    assert all(f.status == "candidate" and f.source_tool == "grype" for f in out)
+    assert any("CVE-2025-24813" in f.title for f in out)
+    assert all(f.evidence["type"] == "version-cve" for f in out)
+
+
+def test_correlate_findings_grype_unavailable_is_best_effort(monkeypatch):
+    # grype missing -> returns [] (never raises; a scan must not abort over this)
+    monkeypatch.setattr(cve_match._grype, "is_available", lambda: False)
+    out = cve_match.correlate_findings([_httpx_finding("nginx/1.18.0")])
+    assert out == []

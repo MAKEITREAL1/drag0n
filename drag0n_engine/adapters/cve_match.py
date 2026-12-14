@@ -243,3 +243,33 @@ def match(product: str, version: str, *, vendor: Optional[str] = None,
         ))
     log(f"cve-match: {product} {version} -> {len(findings)} known CVE(s)")
     return findings
+
+
+def correlate_findings(scan_findings, *, artifacts_dir: Optional[str] = None,
+                       on_event=None) -> list[Finding]:
+    """Read product/version fingerprints from a list of scan findings' evidence
+    (Server header, tech-detect, error-page footer) and return candidate CVE
+    findings for each distinct version, via match(). Sends nothing to any target.
+
+    Best-effort by design: if grype or its DB is unavailable it logs via
+    on_event and returns what it has (possibly []), rather than raising — a scan
+    must not abort over this optional enrichment step.
+    """
+    from . import fingerprint as _fp
+    log = on_event or (lambda _m: None)
+    seen: set = set()
+    fps: list = []
+    for f in scan_findings:
+        for fpr in _fp.extract_from_evidence(getattr(f, "evidence", None) or {}):
+            if (fpr.product, fpr.version) not in seen:
+                seen.add((fpr.product, fpr.version))
+                fps.append(fpr)
+    out: list[Finding] = []
+    for fpr in fps:
+        try:
+            out.extend(match(fpr.product, fpr.version,
+                             artifacts_dir=artifacts_dir, on_event=on_event))
+        except RuntimeError as exc:
+            log(f"correlation skipped ({exc})")
+            break   # grype/DB unavailable — stop, don't retry per fingerprint
+    return out

@@ -601,6 +601,11 @@ _SEV_STYLE = {
 @click.option("--deep", is_flag=True, default=False,
               help="Add heavier LLM-driven tools (vulnhuntr) for Python code. "
                    "Billable: these spend on their own LLM, outside drag0n's cap.")
+@click.option("--correlate/--no-correlate", default=True, show_default=True,
+              help="After scanning, read any product/version the target disclosed "
+                   "(Server header, tech-detect, error-page footer) and list the "
+                   "known CVEs for that version from grype's offline DB, as "
+                   "candidate findings. Offline; sends nothing extra to the target.")
 @click.option("--sbom", "sbom_path", default=None,
               help="Also write a CycloneDX SBOM artifact to this path (image targets only).")
 @click.option("--min-confidence", default=0.0, type=float, show_default=True,
@@ -648,7 +653,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (naabu port scan + httpx probe + nuclei), a local
@@ -732,6 +737,23 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, sbom_path
     # read as complete in the run-dir report. (honest-verification invariant.)
     from .report.model import write_scan_status
     write_scan_status(run_dir, target=target, scan_status=scan_status)
+
+    # Auto version->CVE correlation: read any product/version the target already
+    # disclosed (Server header, tech-detect, error-page footer) from the findings
+    # we just collected, and add the known CVEs for that version as *candidate*
+    # findings via grype's offline DB. Sends nothing extra to the target. A
+    # version match is candidate-only (applicability is config-dependent). Best
+    # effort: if grype/its DB is unavailable, log and continue — never abort the
+    # scan over the optional correlation step.
+    if correlate:
+        from .adapters import cve_match as _cve
+        cve_findings = _cve.correlate_findings(
+            findings, artifacts_dir=artifacts_dir,
+            on_event=lambda m: console.print(f"[dim]{m}[/]"))
+        if cve_findings:
+            findings.extend(cve_findings)
+            console.print(f"[green]correlation:[/] added {len(cve_findings)} "
+                          f"known CVE(s) from disclosed version(s) (candidate)")
 
     # Wire findings into the runner's run dir: stamp each with the REAL
     # audit.jsonl evidence IDs for its host, and record discovered endpoints in
