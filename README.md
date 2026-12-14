@@ -66,22 +66,42 @@ drag0n doctor                    # sanity-check the environment
 drag0n init                      # scaffold a scope.yaml in the current directory
 # ... edit scope.yaml: set your authorized target(s) and limits ...
 
-drag0n scan ./my-project         # scan a source tree (SAST + container config)
-drag0n scan image:myapp:latest   # or a container image (SCA)
-drag0n scan https://my-lab.test  # or a live target (DAST, via the scope proxy)
+drag0n scan ./my-project             # scan a source tree (SAST + container config)
+drag0n scan image:myapp:latest       # or a container image (SCA)
+drag0n scan https://my-lab.test --proxy auto   # or a live target (DAST) — one command
 
 drag0n report --run-dir runs/<id> --lang en --report report-en.md
 drag0n report --run-dir runs/<id> --lang ar --report report-ar.md --html report-ar.html
 
-drag0n tui                       # browse runs in an offline terminal viewer
+drag0n tui                           # browse runs in an offline terminal viewer
 ```
 
-For a live-target engagement, start the scope proxy first so traffic is enforced and
-audited:
+For a live target, `--proxy auto` starts the scope-enforcing proxy for you, routes the
+web tools through it, and stops it when done — so all traffic is scoped and audited with
+no second terminal. If you'd rather run the proxy yourself, start it and point the scan
+at it:
 
 ```bash
 drag0n exploit-proxy             # loopback scope-enforcing egress proxy (no exploitation)
+DRAG0N_HTTP_PROXY=http://127.0.0.1:8899 drag0n scan https://my-lab.test
 ```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `drag0n doctor` | Sanity-check the environment (scope, model, tool binaries, grype DB). |
+| `drag0n init` | Scaffold a `scope.yaml` and set `authorized: true` so it passes the gate. |
+| `drag0n scope show` / `scope check` | Print the loaded scope / test whether targets are in scope. |
+| `drag0n scan TARGET` | Scan a URL/host (DAST), repo path (SAST), or `image:` ref (SCA). The main command. |
+| `drag0n cve PRODUCT VERSION` | Correlate a known product version against grype's offline DB — candidate CVEs, no target contact. |
+| `drag0n report --run-dir …` | Render a bilingual (en/ar) Markdown/HTML report from an existing run. |
+| `drag0n tui` | Browse runs in an offline, read-only terminal viewer. |
+| `drag0n exploit-proxy` | Start the loopback scope-enforcing proxy on its own (no exploitation). |
+| `drag0n version` | Print the version. |
+
+See **[CHEATSHEET.md](CHEATSHEET.md)** for every option, environment variable, and
+copy-paste workflow. Run `drag0n <command> --help` for the authoritative flags.
 
 ## How it works
 
