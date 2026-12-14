@@ -99,6 +99,7 @@ def supervise(
     artifacts_dir: Optional[str] = None,
     on_event: Optional[Callable[[str], None]] = None,
     status: Optional[dict] = None,
+    enum_subdomains: bool = False,
 ) -> tuple[list[Finding], list[str]]:
     """Run the plan for `target`, collect findings from each tool.
 
@@ -133,28 +134,62 @@ def supervise(
     tool_errors: list[str] = []
     ran: list[str] = []
     skipped: list[str] = []
+
+    # RECON pre-pass: for a web target, discover in-scope subdomains and add
+    # them to the probe set, so the box that actually carries the finding is
+    # visited (not only the apex). Passive + scope-filtered; see
+    # adapters/subdomains.py. Off unless the caller opts in (the scan CLI does).
+    web_targets: list[str] = [target]
+    sub_planned = False
+    if enum_subdomains and p.kind == "web":
+        sub_planned = True
+        from ..adapters import subdomains as _subs
+        log("running subdomains ...")
+        try:
+            res = _subs.enumerate(target, scope, on_event=log)
+            collected.extend(res.findings)
+            base = _subs.host_of(target)
+            for h in res.hosts:
+                if h and h != base and h not in web_targets:
+                    web_targets.append(h)
+            ran.append("subdomains")
+            log(f"subdomains: probe set is now {len(web_targets)} target(s)")
+        except Exception as exc:   # discovery must never abort the scan
+            tool_errors.append(f"subdomains: {exc}")
+            log(f"subdomains: ERROR — {exc}")
+
     for tool in p.tools:
         # vulnhuntr is Python-only and billable; skip it when there's no Python.
         if tool == "vulnhuntr" and not _has_python(target):
             skipped.append(tool)
             log("vulnhuntr: no Python found, skipping")
             continue
-        log(f"running {tool} ...")
-        try:
-            findings = _dispatch(tool, target, scope, **tool_opts.get(tool, {}))
-        except Exception as exc:  # a tool failed: log it, keep going with the rest
-            tool_errors.append(f"{tool}: {exc}")
-            log(f"{tool}: ERROR — {exc}")
-            continue
-        ran.append(tool)
-        collected.extend(findings)
-        log(f"{tool}: {len(findings)} finding(s)")
+        # Web tools run against every discovered in-scope host; non-web tools
+        # (code/image) only ever run against the single target.
+        targets_for_tool = web_targets if p.kind == "web" else [target]
+        ran_ok = False
+        for t in targets_for_tool:
+            log(f"running {tool} ..." if len(targets_for_tool) == 1
+                else f"running {tool} on {t} ...")
+            try:
+                findings = _dispatch(tool, t, scope, **tool_opts.get(tool, {}))
+            except Exception as exc:  # a tool failed: log it, keep going
+                tool_errors.append(f"{tool}: {exc}" if len(targets_for_tool) == 1
+                                   else f"{tool}[{t}]: {exc}")
+                log(f"{tool}: ERROR — {exc}")
+                continue
+            ran_ok = True
+            collected.extend(findings)
+            log(f"{tool}: {len(findings)} finding(s)" if len(targets_for_tool) == 1
+                else f"{tool} {t}: {len(findings)} finding(s)")
+        if ran_ok:
+            ran.append(tool)
     if tool_errors:
         log("tool errors: " + "; ".join(tool_errors))
     if status is not None:
         status.update({
             "kind": p.kind,
-            "planned": list(p.tools),
+            "planned": (["subdomains"] if sub_planned else []) + list(p.tools),
             "ran": ran,
             "skipped": skipped,
             "errors": list(tool_errors),

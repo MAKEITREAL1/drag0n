@@ -214,3 +214,62 @@ def test_supervise_fills_status_dict(scope, monkeypatch, tmp_path):
     assert set(status["ran"]) == {"naabu", "httpx", "nuclei"}
     assert status["errors"] == []
     assert status["kind"]
+
+
+def test_supervise_subdomain_prepass_expands_probe_set(scope, monkeypatch, tmp_path):
+    """With enum_subdomains=True on a web target, supervise discovers in-scope
+    subdomains (passive, injected resolver) and probes them too."""
+    from drag0n_engine.adapters import subdomains as _subs
+
+    # offline: no crt.sh. Fake resolver: apex + one real subdomain resolve.
+    monkeypatch.setenv("DRAG0N_OFFLINE", "1")
+    resolvable = {"example.invalid", "portal.example.invalid"}
+    monkeypatch.setattr(
+        _subs, "_default_resolver",
+        lambda host, timeout: ["203.0.113.9"] if host in resolvable else [],
+    )
+
+    # Fake web tools that just echo one nuclei-style line so each "runs".
+    fake = make_fake_binary(tmp_path, "httpx",
+                            f"echo '{json.dumps({'url': 'x', 'host': 'h'})}'\n")
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", fake)
+    monkeypatch.setenv("DRAG0N_NAABU_BIN",
+                       make_fake_binary(tmp_path, "naabu", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN",
+                       make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
+
+    events, status = [], {}
+    findings, errors = supervise("https://example.invalid", scope,
+                                 on_event=events.append, status=status,
+                                 enum_subdomains=True)
+
+    assert not errors, errors
+    # the discovered subdomain is reported as an informational finding
+    assert any(f.source_tool == "subdomains" and "portal.example.invalid" in f.target
+               for f in findings)
+    # coverage discloses the recon pre-pass
+    assert "subdomains" in status["planned"]
+    assert "subdomains" in status["ran"]
+    # httpx was invoked against the discovered subdomain, not only the apex
+    assert any("portal.example.invalid" in e for e in events
+               if e.startswith("running httpx"))
+
+
+def test_supervise_no_subdomains_by_default(scope, monkeypatch, tmp_path):
+    """Default (enum_subdomains=False) keeps the single-target behavior and the
+    existing coverage shape — no 'subdomains' entry, no DNS."""
+    monkeypatch.setattr(
+        "drag0n_engine.adapters.subdomains._default_resolver",
+        lambda host, timeout: (_ for _ in ()).throw(AssertionError("DNS touched")),
+    )
+    monkeypatch.setenv("DRAG0N_NAABU_BIN",
+                       make_fake_binary(tmp_path, "naabu", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN",
+                       make_fake_binary(tmp_path, "httpx", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN",
+                       make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
+    status: dict = {}
+    _f, errors = supervise("https://example.invalid", scope, status=status)
+    assert not errors
+    assert "subdomains" not in status["planned"]
+    assert set(status["ran"]) == {"naabu", "httpx", "nuclei"}

@@ -606,6 +606,11 @@ _SEV_STYLE = {
                    "(Server header, tech-detect, error-page footer) and list the "
                    "known CVEs for that version from grype's offline DB, as "
                    "candidate findings. Offline; sends nothing extra to the target.")
+@click.option("--subdomains/--no-subdomains", default=True, show_default=True,
+              help="For a web target, discover in-scope subdomains (passive: DNS "
+                   "resolution + crt.sh when online, built-in/wordlist/CT-cache "
+                   "offline) and probe the ones that resolve and pass scope. Set "
+                   "DRAG0N_SUBS_WORDLIST / DRAG0N_SUBS_CT_CACHE for extra sources.")
 @click.option("--sbom", "sbom_path", default=None,
               help="Also write a CycloneDX SBOM artifact to this path (image targets only).")
 @click.option("--min-confidence", default=0.0, type=float, show_default=True,
@@ -653,7 +658,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (naabu port scan + httpx probe + nuclei), a local
@@ -723,6 +728,7 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
             artifacts_dir=artifacts_dir,
             on_event=lambda m: console.print(f"[dim]{m}[/]"),
             status=scan_status,
+            enum_subdomains=subdomains,
         )
     except ScopeError as e:
         err.print(f"[bold red]{e}[/]")
