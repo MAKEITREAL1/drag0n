@@ -36,6 +36,34 @@ def scope_proxy_script() -> Path:
     return Path(__file__).resolve().parent.parent / "tools" / "scope_proxy.py"
 
 
+def socks5_proxy_script() -> Path:
+    """Path to tools/socks5_scope_proxy.py (the naabu SOCKS5 gate)."""
+    return Path(__file__).resolve().parent.parent / "tools" / "socks5_scope_proxy.py"
+
+
+def _spawn(script: Path, scope_json: Path, run_dir: Path, audit: Path, listen: str):
+    return subprocess.Popen(
+        [sys.executable, str(script), "--scope", str(scope_json),
+         "--run-dir", str(run_dir), "--audit", str(audit), "--listen", listen],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def _wait_ready(proc, port: int, timeout: float, label: str) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"--proxy auto: {label} exited before it was ready")
+        with contextlib.closing(socket.socket()) as s:
+            s.settimeout(0.3)
+            try:
+                s.connect(("127.0.0.1", port))
+                return
+            except OSError:
+                time.sleep(0.2)
+    raise RuntimeError(f"--proxy auto: {label} did not become ready in time")
+
+
 def runner_scope(scope) -> dict:
     """Serialize a drag0n Scope into the proxy's scope.json shape.
 
@@ -63,67 +91,89 @@ def runner_scope(scope) -> dict:
 
 
 @contextlib.contextmanager
+def _env(name: str, value):
+    """Set an env var for the block, restoring its previous value after."""
+    prev = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = prev
+
+
+@contextlib.contextmanager
 def scope_proxy_process(scope, run_dir, *, timeout: float = 10.0,
                         on_event: Optional[Callable[[str], None]] = None):
-    """Spawn the scope proxy for the life of the ``with`` block, yielding its URL.
+    """Spawn the scope proxies for the life of the ``with`` block, yielding the
+    HTTP proxy URL.
 
-    Sets (and restores) DRAG0N_HTTP_PROXY so the web adapters route through it.
-    Raises RuntimeError if the proxy script is missing or never becomes ready.
+    Starts BOTH the HTTP scope proxy (httpx/nuclei/banner → DRAG0N_HTTP_PROXY) and
+    the SOCKS5 scope proxy (naabu → DRAG0N_SOCKS5_PROXY), each on a free loopback
+    port bound to the same run dir + scope.json + audit.jsonl. Sets and restores
+    both env vars. The SOCKS5 proxy is best-effort: if its script is missing or
+    won't start, the HTTP proxy still runs and naabu stays honestly skipped —
+    only the HTTP proxy is required.
     """
     log = on_event or (lambda _m: None)
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    script = scope_proxy_script()
-    if not script.exists():
+    http_script = scope_proxy_script()
+    if not http_script.exists():
         raise RuntimeError(
-            f"--proxy auto: scope proxy not found at {script}. Start it manually "
-            f"(tools/scope_proxy.py) and set DRAG0N_HTTP_PROXY instead.")
+            f"--proxy auto: scope proxy not found at {http_script}. Start it "
+            f"manually (tools/scope_proxy.py) and set DRAG0N_HTTP_PROXY instead.")
 
     scope_json = run_dir / "_autoproxy_scope.json"
     scope_json.write_text(json.dumps(runner_scope(scope), indent=2), encoding="utf-8")
     audit = run_dir / "audit.jsonl"
     audit.touch(exist_ok=True)
 
-    port = _free_port()
-    listen = f"127.0.0.1:{port}"
-    proc = subprocess.Popen(
-        [sys.executable, str(script), "--scope", str(scope_json),
-         "--run-dir", str(run_dir), "--audit", str(audit), "--listen", listen],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + timeout
-        ready = False
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError("--proxy auto: scope proxy exited before it was ready")
-            with contextlib.closing(socket.socket()) as s:
-                s.settimeout(0.3)
-                try:
-                    s.connect(("127.0.0.1", port))
-                    ready = True
-                    break
-                except OSError:
-                    time.sleep(0.2)
-        if not ready:
-            raise RuntimeError("--proxy auto: scope proxy did not become ready in time")
+    # --- HTTP scope proxy (required) ---
+    http_port = _free_port()
+    http_listen = f"127.0.0.1:{http_port}"
+    http_proc = _spawn(http_script, scope_json, run_dir, audit, http_listen)
 
-        proxy_url = f"http://{listen}"
-        log(f"auto-proxy: scope proxy on {listen} (scope-enforced; audit {audit})")
-        prev = os.environ.get("DRAG0N_HTTP_PROXY")
-        os.environ["DRAG0N_HTTP_PROXY"] = proxy_url
-        try:
-            yield proxy_url
-        finally:
-            if prev is None:
-                os.environ.pop("DRAG0N_HTTP_PROXY", None)
+    # --- SOCKS5 scope proxy for naabu (best-effort) ---
+    socks_proc = None
+    socks_url = None
+    socks_script = socks5_proxy_script()
+    try:
+        _wait_ready(http_proc, http_port, timeout, "scope proxy")
+        http_url = f"http://{http_listen}"
+        log(f"auto-proxy: scope proxy on {http_listen} (scope-enforced; audit {audit})")
+
+        if socks_script.exists():
+            try:
+                socks_port = _free_port()
+                socks_listen = f"127.0.0.1:{socks_port}"
+                socks_proc = _spawn(socks_script, scope_json, run_dir, audit, socks_listen)
+                _wait_ready(socks_proc, socks_port, timeout, "socks5 proxy")
+                socks_url = f"socks5://{socks_listen}"
+                log(f"auto-proxy: socks5 proxy on {socks_listen} (naabu, scope-enforced)")
+            except Exception as exc:    # naabu just stays skipped; web scan is unaffected
+                log(f"auto-proxy: socks5 proxy unavailable ({exc}); naabu will be skipped")
+                if socks_proc is not None:
+                    socks_proc.terminate()
+                    socks_proc = None
+                socks_url = None
+
+        with _env("DRAG0N_HTTP_PROXY", http_url):
+            if socks_url:
+                with _env("DRAG0N_SOCKS5_PROXY", socks_url):
+                    yield http_url
             else:
-                os.environ["DRAG0N_HTTP_PROXY"] = prev
+                yield http_url
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
-        log("auto-proxy: scope proxy stopped")
+        for proc, label in ((socks_proc, "socks5 proxy"), (http_proc, "scope proxy")):
+            if proc is None:
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+        log("auto-proxy: scope proxies stopped")
