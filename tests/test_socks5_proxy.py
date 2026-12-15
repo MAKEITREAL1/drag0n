@@ -115,3 +115,15 @@ def test_out_of_scope_is_refused(socks_proxy):
     assert rep == 0x02 and s is None                 # SOCKS5 "not allowed by ruleset"
     time.sleep(0.2)
     assert '"scope_check": "deny"' in (run_dir / "audit.jsonl").read_text()
+
+
+def test_bad_handshake_is_audited(socks_proxy):
+    """A client that reaches the proxy but can't speak SOCKS5 is logged, not
+    swallowed — so 'can't talk to the proxy' never looks like a clean scan."""
+    proxy_port, run_dir = socks_proxy
+    s = socket.create_connection(("127.0.0.1", proxy_port), timeout=5)
+    s.sendall(b"GET / HTTP/1.0\r\n\r\n")             # not SOCKS5 at all
+    time.sleep(0.3)
+    s.close()
+    audit = (run_dir / "audit.jsonl").read_text()
+    assert '"scope_check": "error"' in audit and "bad version" in audit

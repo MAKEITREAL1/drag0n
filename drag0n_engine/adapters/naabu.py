@@ -300,4 +300,16 @@ def run(
             f"{(proc.stderr or proc.stdout or '').strip()[:500]}"
         )
 
+    # Observability: a connect scan routed through a proxy that reaches NO open
+    # ports is suspicious (a proxy/DNS failure looks identical to "all closed").
+    # naabu writes its proxy and resolution warnings to stderr, so surface them
+    # when the scan came back empty — a silent proxy failure must never read as
+    # a clean "0 ports" result.
+    if not findings and (proc.stderr or "").strip():
+        print(
+            f"[naabu] {host}: 0 open ports via proxy; naabu stderr: "
+            f"{proc.stderr.strip()[:300]}",
+            file=sys.stderr,
+        )
+
     return findings

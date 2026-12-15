@@ -42,6 +42,14 @@ _OK, _NOT_ALLOWED, _REFUSED, _CMD_UNSUPP, _ATYP_UNSUPP = 0x00, 0x02, 0x05, 0x07,
 _counter_lock = threading.Lock()
 _counter = 0
 
+# When set, audit one line per accepted connection with the first bytes seen —
+# useful to prove whether a client (e.g. naabu) is reaching the proxy at all.
+_DEBUG = bool(os.getenv("DRAG0N_SOCKS5_DEBUG"))
+
+
+class _ProtocolError(Exception):
+    """A client reached us but could not complete the SOCKS5 handshake."""
+
 
 def _now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
@@ -93,22 +101,44 @@ class _Handler(socketserver.BaseRequestHandler):
     def handle(self):
         try:
             self._handle()
+        except _ProtocolError as exc:
+            # A client reached us but couldn't speak SOCKS5 — audit it so
+            # "can't talk to the proxy" is visible instead of masquerading as a
+            # clean scan with no open ports.
+            try:
+                self._audit("-", 0, "error", str(exc), 400)
+            except OSError:
+                pass
         except (ConnectionError, OSError):
             pass
 
     def _handle(self):
+        # Peek (non-destructive) at the opening bytes so a malformed or absent
+        # handshake is diagnosable — the one thing that tells us whether a client
+        # like naabu is reaching us at all.
+        try:
+            peek = self.request.recv(16, socket.MSG_PEEK)
+        except OSError:
+            peek = b""
+        if _DEBUG:
+            self._audit("-", 0, "info", f"conn peek={peek[:12].hex() or 'empty'}", 100)
+        if not peek:
+            raise _ProtocolError("handshake: client sent no data")
+
         # --- greeting: VER NMETHODS METHODS... ---
         ver, nmethods = self._recvn(2)
         if ver != _SOCKS5:
-            return
+            raise _ProtocolError(
+                f"handshake: bad version {ver:#x} (peek={peek[:12].hex()})")
         self._recvn(nmethods)                       # ignore offered methods
         self.request.sendall(struct.pack("!BB", _SOCKS5, 0x00))   # no-auth
 
         # --- request: VER CMD RSV ATYP DST.ADDR DST.PORT ---
         ver, cmd, _rsv, atyp = self._recvn(4)
         if ver != _SOCKS5:
-            return
+            raise _ProtocolError(f"request: bad version {ver:#x}")
         if cmd != _CONNECT:
+            self._audit("-", 0, "error", f"unsupported cmd {cmd:#x}", 400)
             self._reply(_CMD_UNSUPP)
             return
         if atyp == 0x01:                            # IPv4
@@ -119,6 +149,7 @@ class _Handler(socketserver.BaseRequestHandler):
         elif atyp == 0x04:                          # IPv6
             host = socket.inet_ntop(socket.AF_INET6, self._recvn(16))
         else:
+            self._audit("-", 0, "error", f"unsupported atyp {atyp:#x}", 400)
             self._reply(_ATYP_UNSUPP)
             return
         port = struct.unpack("!H", self._recvn(2))[0]
