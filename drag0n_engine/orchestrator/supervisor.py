@@ -8,7 +8,7 @@ tools finish and before findings are stored or reported.
 Target routing:
   * ``image:``      -> container image tools (trivy + grype, + syft with --sbom)
   * a filesystem path -> code tools (semgrep + trivy config)
-  * a URL / host / IP            -> web tools (naabu, httpx, nuclei)
+  * a URL / host / IP            -> web tools (portscan, httpx, banner, nuclei)
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def plan(target: str, deep: bool = False, sbom: bool = False) -> Plan:
         if sbom:
             tools.append("syft")       # SBOM artifact for the code target
         return Plan(target=target, kind="code", tools=tools)
-    return Plan(target=target, kind="web", tools=["naabu", "httpx", "banner", "nuclei"])
+    return Plan(target=target, kind="web", tools=["portscan", "httpx", "banner", "nuclei"])
 
 
 def _has_python(path: str) -> bool:
@@ -67,6 +67,9 @@ def _dispatch(tool: str, target: str, scope: Scope, **opts) -> list[Finding]:
     if tool == "httpx":
         from ..adapters import httpx
         return httpx.run(target, scope, **opts)
+    if tool == "portscan":
+        from ..adapters import portscan
+        return portscan.run(target, scope, **opts)
     if tool == "naabu":
         from ..adapters import naabu
         return naabu.run(target, scope, **opts)

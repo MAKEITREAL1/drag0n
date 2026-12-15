@@ -314,6 +314,13 @@ _REM_EN_FALLBACKS = {
         "low": "Review open ports; close any that are not required.",
         "informational": "Review open ports; no immediate action required.",
     },
+    "portscan": {
+        "critical": "Close unnecessary open ports; restrict access to required ports via firewall and keep services patched.",
+        "high": "Close unnecessary open ports; restrict access to required ports via firewall and keep services patched.",
+        "medium": "Close unnecessary open ports; restrict access to required ports via firewall.",
+        "low": "Review open ports; close any that are not required.",
+        "informational": "Review open ports; no immediate action required.",
+    },
     "httpx": {
         "critical": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
         "high": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
@@ -373,6 +380,13 @@ _REM_AR_FALLBACKS = {
         "informational": "راجِع المكوّن المذكور؛ لا يلزم إجراء فوري.",
     },
     "naabu": {
+        "critical": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية وأبقِ الخدمات مُصحَّحة.",
+        "high": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية وأبقِ الخدمات مُصحَّحة.",
+        "medium": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية.",
+        "low": "راجِع المنافذ المفتوحة؛ وأغلِق ما ليس لازمًا منها.",
+        "informational": "راجِع المنافذ المفتوحة؛ لا يلزم إجراء فوري.",
+    },
+    "portscan": {
         "critical": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية وأبقِ الخدمات مُصحَّحة.",
         "high": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية وأبقِ الخدمات مُصحَّحة.",
         "medium": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية.",

@@ -47,8 +47,8 @@ def test_deep_adds_vulnhuntr_only_when_asked():
     # code targets: semgrep + trivy config by default; vulnhuntr only with --deep
     assert plan("./src").tools == ["semgrep", "trivy"]
     assert plan("./src", deep=True).tools == ["semgrep", "trivy", "vulnhuntr"]
-    # web targets get naabu port scan + httpx probe + nuclei, never vulnhuntr or trivy
-    assert plan("example.invalid", deep=True).tools == ["naabu", "httpx", "banner", "nuclei"]
+    # web targets get portscan + httpx probe + banner + nuclei, never vulnhuntr or trivy
+    assert plan("example.invalid", deep=True).tools == ["portscan", "httpx", "banner", "nuclei"]
 
 
 def test_image_routes_to_container_tools():

@@ -37,7 +37,7 @@ def scope_proxy_script() -> Path:
 
 
 def socks5_proxy_script() -> Path:
-    """Path to tools/socks5_scope_proxy.py (the naabu SOCKS5 gate)."""
+    """Path to tools/socks5_scope_proxy.py (the portscan SOCKS5 gate)."""
     return Path(__file__).resolve().parent.parent / "tools" / "socks5_scope_proxy.py"
 
 
@@ -111,10 +111,10 @@ def scope_proxy_process(scope, run_dir, *, timeout: float = 10.0,
     HTTP proxy URL.
 
     Starts BOTH the HTTP scope proxy (httpx/nuclei/banner → DRAG0N_HTTP_PROXY) and
-    the SOCKS5 scope proxy (naabu → DRAG0N_SOCKS5_PROXY), each on a free loopback
+    the SOCKS5 scope proxy (portscan → DRAG0N_SOCKS5_PROXY), each on a free loopback
     port bound to the same run dir + scope.json + audit.jsonl. Sets and restores
     both env vars. The SOCKS5 proxy is best-effort: if its script is missing or
-    won't start, the HTTP proxy still runs and naabu stays honestly skipped —
+    won't start, the HTTP proxy still runs and portscan fails loud (never a silent pass) —
     only the HTTP proxy is required.
     """
     log = on_event or (lambda _m: None)
@@ -137,7 +137,7 @@ def scope_proxy_process(scope, run_dir, *, timeout: float = 10.0,
     http_listen = f"127.0.0.1:{http_port}"
     http_proc = _spawn(http_script, scope_json, run_dir, audit, http_listen)
 
-    # --- SOCKS5 scope proxy for naabu (best-effort) ---
+    # --- SOCKS5 scope proxy for portscan (best-effort to start) ---
     socks_proc = None
     socks_url = None
     socks_script = socks5_proxy_script()
@@ -153,9 +153,9 @@ def scope_proxy_process(scope, run_dir, *, timeout: float = 10.0,
                 socks_proc = _spawn(socks_script, scope_json, run_dir, audit, socks_listen)
                 _wait_ready(socks_proc, socks_port, timeout, "socks5 proxy")
                 socks_url = f"socks5://{socks_listen}"
-                log(f"auto-proxy: socks5 proxy on {socks_listen} (naabu, scope-enforced)")
-            except Exception as exc:    # naabu just stays skipped; web scan is unaffected
-                log(f"auto-proxy: socks5 proxy unavailable ({exc}); naabu will be skipped")
+                log(f"auto-proxy: socks5 proxy on {socks_listen} (portscan, scope-enforced)")
+            except Exception as exc:    # portscan will fail loud; the rest of the web scan is unaffected
+                log(f"auto-proxy: socks5 proxy unavailable ({exc}); portscan will fail loud")
                 if socks_proc is not None:
                     socks_proc.terminate()
                     socks_proc = None

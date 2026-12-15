@@ -622,10 +622,10 @@ _SEV_STYLE = {
 @click.option("--only", "only_tools", default=None,
               help="Run ONLY these steps (comma-separated), e.g. --only subdomains,httpx "
                    "for a fast recon+probe pass with no port scan or nuclei. Valid names: "
-                   "subdomains, naabu, httpx, nuclei, semgrep, trivy, grype, syft, vulnhuntr. "
-                   "Deselected steps are disclosed as skipped in the report.")
+                   "subdomains, portscan, naabu, httpx, nuclei, semgrep, trivy, grype, syft, "
+                   "vulnhuntr. Deselected steps are disclosed as skipped in the report.")
 @click.option("--skip", "skip_tools", default=None,
-              help="Skip these steps (comma-separated), e.g. --skip naabu,nuclei. Same "
+              help="Skip these steps (comma-separated), e.g. --skip portscan,nuclei. Same "
                    "names as --only. Deselected steps are disclosed as skipped.")
 @click.option("--sbom", "sbom_path", default=None,
               help="Also write a CycloneDX SBOM artifact to this path (image targets only).")
@@ -677,7 +677,7 @@ _SEV_STYLE = {
 def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
-    TARGET is a URL/host (naabu port scan + httpx probe + nuclei), a local
+    TARGET is a URL/host (portscan + httpx probe + banner + nuclei), a local
     repo path (semgrep [+vulnhuntr with --deep]), or a container image
     (trivy/grype/syft via ``image:`` ref). Enforces the scope gate before any
     scanner runs.
