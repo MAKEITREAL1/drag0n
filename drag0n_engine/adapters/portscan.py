@@ -65,6 +65,15 @@ def _parse_proxy(url: str) -> tuple[str, int]:
     return (host or "127.0.0.1"), int(port)
 
 
+def _resolve_ip(host: str) -> Optional[str]:
+    """First A/AAAA address of host, or None if it doesn't resolve. Used only
+    to dedupe port scans across vhosts that share one IP."""
+    try:
+        return socket.getaddrinfo(host, None)[0][4][0]
+    except (OSError, IndexError):
+        return None
+
+
 def _default_probe(proxy: tuple[str, int], host: str, port: int,
                    timeout: float) -> str:
     """Probe one host:port through the SOCKS5 proxy. Returns one of
@@ -113,6 +122,7 @@ def run(
     timeout: float = 6.0,
     concurrency: Optional[int] = None,
     probe: Optional[Callable[..., str]] = None,
+    seen_ips: Optional[dict] = None,
     artifacts_dir: Optional[str] = None,
     **kwargs,
 ) -> list[Finding]:
@@ -146,6 +156,29 @@ def run(
         # Injected probe (tests): no real proxy needed.
         proxy = _parse_proxy(os.getenv("DRAG0N_SOCKS5_PROXY") or "socks5://127.0.0.1:1")
 
+    # Dedupe by resolved IP: many vhosts share one host, so scanning each name
+    # re-scans the same box. On a real scan, resolve this host; if its IP was
+    # already scanned this run, disclose the alias (honest — the ports belong to
+    # the IP) instead of re-scanning. Only in real scans (tests inject a probe).
+    ip = _resolve_ip(host) if seen_ips is not None else None
+    if ip is not None and seen_ips is not None:
+        prior = seen_ips.get(ip)
+        if prior is not None and prior["host"] != host:
+            return [Finding(
+                title=f"{host} shares IP {ip} with {prior['host']} (same open ports)",
+                target=target,
+                source_tool="portscan",
+                evidence={
+                    "type": "host-alias", "host": host, "ip": ip,
+                    "same_as": prior["host"], "open_ports": prior["ports"],
+                },
+                severity="informational",
+                confidence=0.9,
+                status="candidate",
+                description=(f"{host} resolves to {ip}, already port-scanned as "
+                             f"{prior['host']}; open ports: {prior['ports'] or 'none'}"),
+            )]
+
     # Keep it gentle: cap in-flight probes near the scope's per-host rate.
     rate = getattr(getattr(scope, "limits", None), "rate_limit_per_host", 0) or 0
     workers = concurrency or max(4, min(40, int(rate) or 40))
@@ -160,23 +193,29 @@ def run(
             except Exception:
                 results[p] = "filtered"
 
+    open_ports = [p for p in port_list if results.get(p) == "open"]
+    # Record this IP's result so later vhosts sharing it disclose as aliases.
+    if ip is not None and seen_ips is not None:
+        seen_ips[ip] = {"host": host, "ports": sorted(open_ports)}
+
     findings: list[Finding] = []
-    for port in port_list:
-        if results.get(port) != "open":
-            continue
+    for port in open_ports:
+        evidence = {
+            "type": "port",
+            "host": host,
+            "port": port,
+            "protocol": "tcp",
+            "state": "open",
+            "method": "socks5-connect",
+            "via": "scope-proxy",
+        }
+        if ip is not None:
+            evidence["ip"] = ip
         findings.append(Finding(
             title=f"Open port {port}/tcp on {host}",
             target=target,
             source_tool="portscan",
-            evidence={
-                "type": "port",
-                "host": host,
-                "port": port,
-                "protocol": "tcp",
-                "state": "open",
-                "method": "socks5-connect",
-                "via": "scope-proxy",
-            },
+            evidence=evidence,
             severity="informational",
             confidence=0.9,
             status="candidate",

@@ -54,7 +54,7 @@ drag0n orchestrates external scanner binaries — install the ones you need and 
 |------|-------|
 | SAST (code) | `semgrep` (a bundled offline ruleset ships as the default), `vulnhuntr` (`--deep`) |
 | SCA / containers / SBOM | `trivy`, `grype`, `syft` |
-| DAST (web) | `naabu`, `httpx`, `nuclei` |
+| DAST (web) | `portscan`, `httpx`, `banner`, `nuclei` |
 
 A missing scanner is never fatal and is never hidden — the run continues and the
 report discloses the gap.

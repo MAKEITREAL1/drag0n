@@ -136,6 +136,11 @@ def supervise(
         tool_opts.setdefault(tool, {})["artifacts_dir"] = artifacts_dir
     for opts in tool_opts.values():
         opts.setdefault("artifacts_dir", artifacts_dir)
+    # portscan dedupes by resolved IP across the probe set (many vhosts share one
+    # box): give it a per-run cache so each unique IP is scanned once and the
+    # rest are disclosed as aliases.
+    if "portscan" in p.tools:
+        tool_opts.setdefault("portscan", {}).setdefault("seen_ips", {})
     log(f"plan: {p.kind} target -> {', '.join(p.tools)}")
 
     collected: list[Finding] = []

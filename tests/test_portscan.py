@@ -45,6 +45,27 @@ def test_only_open_ports_become_findings(scope):
     assert f.title == "Open port 443/tcp on 127.0.0.1"
 
 
+def test_dedupe_by_ip_discloses_aliases(scope, monkeypatch):
+    """Two in-scope hosts sharing one IP are scanned once; the second is
+    disclosed as an alias (same ports), never silently dropped."""
+    monkeypatch.setattr(portscan, "_resolve_ip", lambda host: "203.0.113.7")
+    seen: dict = {}
+    probe = lambda proxy, host, port, timeout: "open" if port == 443 else "closed"
+
+    first = portscan.run("127.0.0.1", scope, ports=[443, 22],
+                         probe=probe, seen_ips=seen)
+    assert sorted(f.evidence["port"] for f in first) == [443]
+    assert first[0].evidence["ip"] == "203.0.113.7"
+
+    # a different in-scope host on the same IP: disclosed, not re-scanned
+    second = portscan.run("localhost", scope, ports=[443, 22],
+                          probe=probe, seen_ips=seen)
+    assert len(second) == 1
+    ev = second[0].evidence
+    assert ev["type"] == "host-alias" and ev["ip"] == "203.0.113.7"
+    assert ev["same_as"] == "127.0.0.1" and ev["open_ports"] == [443]
+
+
 def test_out_of_scope_raises(scope):
     with pytest.raises(ScopeError):
         portscan.run("evil.invalid", scope, ports=[80],

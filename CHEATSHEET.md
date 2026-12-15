@@ -59,7 +59,7 @@ limits:
 
 ## 2. scan — the main command
 
-`drag0n scan TARGET` — TARGET is a **URL/host** (naabu + httpx + banner + nuclei),
+`drag0n scan TARGET` — TARGET is a **URL/host** (portscan + httpx + banner + nuclei),
 a **repo path** (semgrep [+vulnhuntr with `--deep`]), or a **container image**
 (`image:` ref → trivy/grype/syft). The scope gate runs before any scanner.
 
@@ -90,7 +90,7 @@ drag0n scan image:nginx:1.25 --sbom sbom.json   # container: trivy/grype/syft + 
 | `--scope PATH` | scope file (default `scope.yaml`) |
 | `--proxy auto\|none` | `auto` starts the scope proxy for you (web); `none` (default) uses your `DRAG0N_HTTP_PROXY` |
 | `--only LIST` | run ONLY these steps, e.g. `--only subdomains,httpx,banner` |
-| `--skip LIST` | skip these steps, e.g. `--skip naabu,nuclei` |
+| `--skip LIST` | skip these steps, e.g. `--skip portscan,nuclei` |
 | `--subdomains / --no-subdomains` | passive subdomain discovery for web targets (default on) |
 | `--correlate / --no-correlate` | auto version→CVE from disclosed versions (default on) |
 | `--severity LIST` | nuclei severity filter, e.g. `--severity high,critical` |
@@ -106,7 +106,8 @@ drag0n scan image:nginx:1.25 --sbom sbom.json   # container: trivy/grype/syft + 
 | `--db FILE` | SQLite findings store (default `drag0n_run.db`) |
 
 **Step names for `--only` / `--skip`:**
-`subdomains, naabu, httpx, banner, nuclei, semgrep, trivy, grype, syft, vulnhuntr`.
+`subdomains, portscan, naabu, httpx, banner, nuclei, semgrep, trivy, grype, syft, vulnhuntr`
+(web port scanning uses `portscan`, drag0n's native connect scanner; `naabu` is available but off by default).
 Deselected steps are disclosed as *skipped* in the report (never silently dropped).
 
 ### Exploitation (gated, opt-in — read the fine print)
@@ -180,7 +181,7 @@ usually don't need this — `--proxy auto` handles it. If you run the proxy manu
 | `DRAG0N_MODEL=offline` | run fully offline (no LLM calls) |
 | `DRAG0N_OFFLINE=1` | force offline mode for the correlation/DB paths (no crt.sh, no DB update) |
 | `DRAG0N_HTTP_PROXY` | scope proxy URL for web tools when `--proxy none` (default `http://127.0.0.1:8899`) |
-| `DRAG0N_SOCKS5_PROXY` | SOCKS5 proxy for **naabu** (e.g. `socks5://127.0.0.1:1080`) — naabu refuses without it |
+| `DRAG0N_SOCKS5_PROXY` | SOCKS5 proxy for **portscan** (e.g. `socks5://127.0.0.1:1080`); `--proxy auto` sets it for you |
 | `DRAG0N_SUBS_WORDLIST` | extra subdomain wordlist file (offline) |
 | `DRAG0N_SUBS_CT_CACHE` | local certificate-transparency cache file, one host per line (offline) |
 | `DRAG0N_HTTPX_BIN` / `DRAG0N_NAABU_BIN` / `DRAG0N_NUCLEI_BIN` / `DRAG0N_GRYPE_BIN` | override a tool binary |
