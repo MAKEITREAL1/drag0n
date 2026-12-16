@@ -282,6 +282,14 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
             for e in errors:
                 p.append(f"<li><code>{_escape(e)}</code></li>")
             p.append("</ul>")
+        blocked = ss.get("blocked_hosts") or {}
+        if blocked:
+            p.append(f'<p class="sensitive">⚠ <b>{_escape(lx["access_interference"])}</b></p>')
+            p.append("<ul>")
+            for host, reason in blocked.items():
+                p.append(f"<li><code>{_escape(str(host))}</code> — {_escape(str(reason))}</li>")
+            p.append("</ul>")
+            p.append(f'<p class="sensitive">{_escape(lx["access_interference_note"])}</p>')
     p.append("<hr>")
 
     # Findings

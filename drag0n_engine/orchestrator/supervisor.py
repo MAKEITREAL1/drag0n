@@ -218,6 +218,19 @@ def supervise(
             ran.append(tool)
     if tool_errors:
         log("tool errors: " + "; ".join(tool_errors))
+
+    # Access interference: did a WAF/rate-limiter block us mid-scan? If so, the
+    # affected hosts have incomplete coverage — disclose it, never hide it.
+    blocked_hosts: dict = {}
+    try:
+        from ..block_detect import detect_blocks
+        blocked_hosts = detect_blocks(collected)
+    except Exception:          # detection must never abort or alter the scan
+        blocked_hosts = {}
+    for host, reason in blocked_hosts.items():
+        log(f"access interference: {host} — {reason} "
+            f"(coverage for this host is incomplete; consider an allowlist or throttling)")
+
     if status is not None:
         status.update({
             "kind": p.kind,
@@ -225,5 +238,6 @@ def supervise(
             "ran": ran,
             "skipped": skipped,
             "errors": list(tool_errors),
+            "blocked_hosts": blocked_hosts,
         })
     return collected, tool_errors

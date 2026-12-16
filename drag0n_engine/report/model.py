@@ -307,6 +307,7 @@ def write_scan_status(run_dir, *, target: str, scan_status: dict) -> None:
         "ran": list(scan_status.get("ran") or []),
         "skipped": list(scan_status.get("skipped") or []),
         "errors": errors,
+        "blocked_hosts": dict(scan_status.get("blocked_hosts") or {}),
         "status": "partial_failure" if errors else "ok",
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }

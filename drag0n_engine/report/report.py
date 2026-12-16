@@ -79,6 +79,12 @@ def _coverage_md(model: ReportModel, lx: dict) -> list[str]:
         out.append(f"\n> ⚠ **{lx['coverage_incomplete']}**\n>\n")
         for e in errors:
             out.append(f"> - `{e}`\n")   # code span: literal, no MD injection
+    blocked = ss.get("blocked_hosts") or {}
+    if blocked:
+        out.append(f"\n> ⚠ **{lx['access_interference']}**\n>\n")
+        for host, reason in blocked.items():
+            out.append(f"> - `{host}` — {reason}\n")
+        out.append(f">\n> {lx['access_interference_note']}\n")
     return out
 
 
