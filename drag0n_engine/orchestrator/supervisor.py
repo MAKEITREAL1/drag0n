@@ -219,6 +219,20 @@ def supervise(
     if tool_errors:
         log("tool errors: " + "; ".join(tool_errors))
 
+    # Verbose-error / debug-page disclosure: promote under-rated error pages to
+    # the information-disclosure finding they really are, and feed any leaked
+    # version into correlation. Read-only over what we already captured.
+    try:
+        from ..error_disclosure import detect as _detect_debug
+        debug_findings = _detect_debug(collected)
+    except Exception:          # detection must never abort or alter the scan
+        debug_findings = []
+    for df in debug_findings:
+        ev = df.evidence or {}
+        log(f"debug-page disclosure: {ev.get('host')} "
+            f"({ev.get('framework') or 'framework'} debug page) — promoted to {df.severity}")
+    collected.extend(debug_findings)
+
     # Access interference: did a WAF/rate-limiter block us mid-scan? If so, the
     # affected hosts have incomplete coverage — disclose it, never hide it.
     blocked_hosts: dict = {}

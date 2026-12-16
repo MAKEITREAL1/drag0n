@@ -325,6 +325,13 @@ _REM_EN_FALLBACKS = {
         "low": "Review open ports; close any that are not required.",
         "informational": "Review open ports; no immediate action required.",
     },
+    "error-disclosure": {
+        "critical": "Disable debug/development mode on internet-facing hosts and return generic error pages; suppress stack traces, source, file paths and version banners; remove or restrict publicly exposed test/staging environments.",
+        "high": "Disable debug/development mode on internet-facing hosts and return generic error pages; suppress stack traces, source, file paths and version banners; remove or restrict publicly exposed test/staging environments.",
+        "medium": "Disable debug/development mode on internet-facing hosts and return generic error pages; suppress stack traces, source, file paths and version banners; remove or restrict publicly exposed test/staging environments.",
+        "low": "Return generic error pages and suppress stack traces, source and version details; review why the debug page was reachable.",
+        "informational": "Review the error output and suppress any stack traces, paths or version details.",
+    },
     "httpx": {
         "critical": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
         "high": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
@@ -396,6 +403,13 @@ _REM_AR_FALLBACKS = {
         "medium": "أغلِق المنافذ المفتوحة غير الضروريّة؛ وقيِّد الوصول إلى المنافذ اللازمة عبر جدار الحماية.",
         "low": "راجِع المنافذ المفتوحة؛ وأغلِق ما ليس لازمًا منها.",
         "informational": "راجِع المنافذ المفتوحة؛ لا يلزم إجراء فوري.",
+    },
+    "error-disclosure": {
+        "critical": "عطِّل وضع التصحيح/التطوير على المضيفات المتاحة عبر الإنترنت وأعِد صفحات أخطاء عامّة؛ واحجب آثار التتبّع والشِّفرة ومسارات الملفات وترويسات الإصدار؛ وأزِل أو قيِّد بيئات الاختبار/التجهيز المكشوفة للعموم.",
+        "high": "عطِّل وضع التصحيح/التطوير على المضيفات المتاحة عبر الإنترنت وأعِد صفحات أخطاء عامّة؛ واحجب آثار التتبّع والشِّفرة ومسارات الملفات وترويسات الإصدار؛ وأزِل أو قيِّد بيئات الاختبار/التجهيز المكشوفة للعموم.",
+        "medium": "عطِّل وضع التصحيح/التطوير على المضيفات المتاحة عبر الإنترنت وأعِد صفحات أخطاء عامّة؛ واحجب آثار التتبّع والشِّفرة ومسارات الملفات وترويسات الإصدار؛ وأزِل أو قيِّد بيئات الاختبار/التجهيز المكشوفة للعموم.",
+        "low": "أعِد صفحات أخطاء عامّة واحجب آثار التتبّع والشِّفرة وتفاصيل الإصدار؛ وراجِع سبب إتاحة صفحة التصحيح.",
+        "informational": "راجِع مُخرَجات الخطأ واحجب أيّ آثار تتبّع أو مسارات أو تفاصيل إصدار.",
     },
     "httpx": {
         "critical": "راجِع الخدمة المكشوفة؛ وعطِّل أو قيِّد الوصول إلى الخدمات غير الضروريّة وأبقِ البرمجيّات مُصحَّحة.",
