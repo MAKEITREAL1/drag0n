@@ -125,6 +125,7 @@ def _to_finding(obj: dict, target: str) -> Optional[Finding]:
         "port": obj.get("port"),
         "path": obj.get("path"),
         "status_code": status_code,
+        "title": title or None,
         "status_line": obj.get("status_line"),
         "content_type": obj.get("content_type"),
         "content_length": obj.get("content_length"),

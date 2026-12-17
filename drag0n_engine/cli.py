@@ -613,6 +613,14 @@ _SEV_STYLE = {
                    "and proxied. A match promotes the candidate to a 'validated' "
                    "finding with the request/response as proof; a non-match leaves it "
                    "a candidate (never cleared). Bounded (top candidates only).")
+@click.option("--scan-ua", "scan_ua", default=None,
+              help="Send this User-Agent on httpx/nuclei probes so an authorized "
+                   "client can allowlist drag0n's traffic in their WAF. This "
+                   "IDENTIFIES the scan; it does not evade or bypass any control.")
+@click.option("--scan-header", "scan_headers", multiple=True, metavar="'Name: Value'",
+              help="Add an identifying header to httpx/nuclei probes (repeatable), "
+                   "e.g. --scan-header 'X-Drag0n-Engagement: ust-2026', for the "
+                   "client to allowlist or filter their logs by. Not an evasion knob.")
 @click.option("--subdomains/--no-subdomains", default=True, show_default=True,
               help="For a web target, discover in-scope subdomains (passive: DNS "
                    "resolution + crt.sh when online, built-in/wordlist/CT-cache "
@@ -681,7 +689,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, scan_ua, scan_headers, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (portscan + httpx probe + banner + nuclei), a local
@@ -744,6 +752,19 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
     }
     if sbom_path:
         tool_opts["syft"] = {"sbom_path": sbom_path}
+    # Identifiable-access: thread an operator-supplied User-Agent / headers into
+    # the HTTP probes so an authorized client can allowlist drag0n at their WAF.
+    # Opt-in; honest labelling, not evasion (see drag0n_engine/scan_identity.py).
+    if scan_ua or scan_headers:
+        from .scan_identity import identify_args, HeaderFormatError
+        try:
+            ident = identify_args(scan_ua, scan_headers)
+        except HeaderFormatError as e:
+            err.print(f"[bold red]{e}[/]")
+            sys.exit(2)
+        for _t in ("httpx", "nuclei"):
+            _opts = tool_opts.setdefault(_t, {})
+            _opts["extra_args"] = list(_opts.get("extra_args") or []) + ident
     scan_status: dict = {}
     # --proxy auto: start the scope-enforcing proxy ourselves for a web target
     # and route the probes through it for the length of the scan. No-op for code

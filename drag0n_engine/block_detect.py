@@ -64,6 +64,15 @@ def detect_blocks(findings) -> dict:
         if getattr(f, "source_tool", None) != "httpx":
             continue
         ev = getattr(f, "evidence", None) or {}
+        # The block page's <title> is the key signal. Some adapter versions
+        # surface it only as the finding's display title, not in evidence, so
+        # fall back to that — otherwise a Wordfence/Cloudflare lock page (whose
+        # status is 503/403, not 429) slips past classify() and a blocked host
+        # reads as "clean". (honest-coverage invariant.)
+        if not ev.get("title"):
+            ft = getattr(f, "title", "") or ""
+            if ft and not ft.startswith("Live host:"):
+                ev = {**ev, "title": ft}
         reason = classify(ev)
         if not reason:
             continue

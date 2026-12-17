@@ -44,6 +44,46 @@ def test_detect_blocks_maps_hosts_and_ignores_non_httpx():
     assert "Wordfence" in blocked["ust.edu.ye"]
 
 
+def test_detect_blocks_falls_back_to_finding_title():
+    # Regression: the real httpx adapter historically put the page <title> ONLY
+    # on the finding's display title, not in evidence, and the Wordfence lock
+    # page is 503 (not 429) — so a block slipped past detection and read as
+    # clean. detect_blocks must catch it from the finding title too.
+    f = Finding(
+        title="Your access to this site has been limited by the site owner",
+        target="https://ust.edu.ye", source_tool="httpx",
+        evidence={"host": "ust.edu.ye", "status_code": 503},  # no 'title' key
+        severity="informational", confidence=0.8, status="candidate",
+        description="httpx probe",
+    )
+    blocked = block_detect.detect_blocks([f])
+    assert list(blocked) == ["ust.edu.ye"]
+    assert "Wordfence" in blocked["ust.edu.ye"]
+
+
+def test_normal_live_host_title_is_not_flagged():
+    # The generic "Live host: ..." display title must never be read as a block.
+    f = Finding(title="Live host: https://ftp.ust.edu.ye", target="https://ftp.ust.edu.ye",
+                source_tool="httpx", evidence={"host": "ftp.ust.edu.ye", "status_code": 200},
+                severity="informational", confidence=0.8, status="candidate",
+                description="httpx probe")
+    assert block_detect.detect_blocks([f]) == {}
+
+
+def test_httpx_adapter_puts_title_in_evidence():
+    # The adapter must surface the page title in evidence so block_detect sees it
+    # directly (not only via the finding-title fallback).
+    from drag0n_engine.adapters import httpx as httpx_adapter
+    obj = {
+        "url": "https://ust.edu.ye", "status_code": 503, "host": "ust.edu.ye",
+        "title": "Your access to this site has been limited by the site owner",
+        "webserver": "nginx",
+    }
+    f = httpx_adapter._to_finding(obj, "https://ust.edu.ye")
+    assert f.evidence.get("title") == "Your access to this site has been limited by the site owner"
+    assert "Wordfence" in (block_detect.classify(f.evidence) or "")
+
+
 def test_report_discloses_interference_en_and_ar():
     from drag0n_engine.report.model import _model_from_findings
     from drag0n_engine.report import report as report_mod
