@@ -346,6 +346,13 @@ _REM_EN_FALLBACKS = {
         "low": "Review the exposed service; keep software patched.",
         "informational": "Review the disclosed service information; no immediate action required.",
     },
+    "targeted-validation": {
+        "critical": "This CVE was confirmed present on the host by its own template — apply the vendor patch immediately and restrict access until patched; the retained request/response reproduces it.",
+        "high": "This CVE was confirmed present on the host by its own template — apply the vendor patch as soon as possible and restrict access until patched; the retained request/response reproduces it.",
+        "medium": "This CVE was confirmed present on the host by its own template — apply the vendor patch when practical and harden the affected service.",
+        "low": "Review the confirmed finding and apply the vendor patch where practical.",
+        "informational": "Review which version-based candidates targeted validation confirmed, left as candidates, or could not test; an unconfirmed candidate is not cleared.",
+    },
     "drag0n.operator": {
         "critical": "Review the exploited action; apply vendor patches and restrict network access to the affected system until patched.",
         "high": "Review the exploited action; apply vendor patches and restrict network access to the affected system.",
@@ -431,6 +438,13 @@ _REM_AR_FALLBACKS = {
         "medium": "راجِع الخدمة المكشوفة؛ وعزِّز إعدادها وأبقِ البرمجيّات مُصحَّحة.",
         "low": "راجِع الخدمة المكشوفة؛ وأبقِ البرمجيّات مُصحَّحة.",
         "informational": "راجِع معلومات الخدمة المكشوفة؛ لا يلزم إجراء فوري.",
+    },
+    "targeted-validation": {
+        "critical": "أُكِّد وجود هذه الثغرة على المضيف عبر قالبها الخاصّ — طبّق تصحيح المورّد فورًا وقيِّد الوصول حتى تصحيحه؛ والطلب/الاستجابة المحفوظان يعيدان إنتاجها.",
+        "high": "أُكِّد وجود هذه الثغرة على المضيف عبر قالبها الخاصّ — طبّق تصحيح المورّد بأسرع وقت ممكن وقيِّد الوصول حتى تصحيحه؛ والطلب/الاستجابة المحفوظان يعيدان إنتاجها.",
+        "medium": "أُكِّد وجود هذه الثغرة على المضيف عبر قالبها الخاصّ — طبّق تصحيح المورّد عند الإمكان وعزِّز الخدمة المتأثّرة.",
+        "low": "راجِع النتيجة المؤكَّدة وطبّق تصحيح المورّد عند الإمكان.",
+        "informational": "راجِع أيّ المرشّحات المبنيّة على الإصدار أكّدها التحقّق المُوجَّه، وأيّها بقي مرشّحًا، وأيّها تعذّر اختباره؛ والمرشّح غير المؤكَّد لا يُعَدّ مستبعَدًا.",
     },
     "drag0n.operator": {
         "critical": "راجِع الإجراء المُستغَلّ؛ وطبّق تصحيحات المورّد وقيِّد الوصول الشبكي إلى النظام المتأثّر حتى تصحيحه.",

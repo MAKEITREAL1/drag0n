@@ -606,6 +606,13 @@ _SEV_STYLE = {
                    "(Server header, tech-detect, error-page footer) and list the "
                    "known CVEs for that version from grype's offline DB, as "
                    "candidate findings. Offline; sends nothing extra to the target.")
+@click.option("--validate/--no-validate", "validate_cves", default=True, show_default=True,
+              help="For a web target, take the weightiest version->CVE candidates "
+                   "(CISA KEV first, then EPSS, then CVSS) and run each CVE's OWN "
+                   "nuclei template against the host that disclosed it, scope-enforced "
+                   "and proxied. A match promotes the candidate to a 'validated' "
+                   "finding with the request/response as proof; a non-match leaves it "
+                   "a candidate (never cleared). Bounded (top candidates only).")
 @click.option("--subdomains/--no-subdomains", default=True, show_default=True,
               help="For a web target, discover in-scope subdomains (passive: DNS "
                    "resolution + crt.sh when online, built-in/wordlist/CT-cache "
@@ -674,7 +681,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (portscan + httpx probe + banner + nuclei), a local
@@ -759,6 +766,49 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
                 only={t.strip() for t in only_tools.split(",") if t.strip()} if only_tools else None,
                 skip={t.strip() for t in skip_tools.split(",") if t.strip()} if skip_tools else None,
             )
+
+            # Auto version->CVE correlation: read any product/version the target
+            # already disclosed (Server header, tech-detect, error-page footer)
+            # from the findings we just collected, and add the known CVEs for that
+            # version as *candidate* findings via grype's offline DB. Sends nothing
+            # extra to the target. A version match is candidate-only (applicability
+            # is config-dependent). Best effort: if grype/its DB is unavailable,
+            # log and continue — never abort the scan over this optional step.
+            # Runs INSIDE the proxy context so targeted validation (next) can reuse
+            # the same scope proxy.
+            if correlate:
+                from .adapters import cve_match as _cve
+                cve_findings = _cve.correlate_findings(
+                    findings, artifacts_dir=artifacts_dir,
+                    on_event=lambda m: console.print(f"[dim]{m}[/]"))
+                if cve_findings:
+                    findings.extend(cve_findings)
+                    console.print(f"[green]correlation:[/] added {len(cve_findings)} "
+                                  f"known CVE(s) from disclosed version(s) (candidate)")
+
+            # Targeted validation: promote the weightiest version->CVE candidates
+            # (KEV>EPSS>CVSS) to 'validated' by running each CVE's OWN nuclei
+            # template against the host that disclosed it — through THIS scope
+            # proxy, so it stays up for the run. A match = reproducible proof; a
+            # non-match leaves the candidate a candidate (never cleared). Opt out
+            # with --no-validate. Best-effort: a failure here must never abort or
+            # alter the scan (honest-verification invariant).
+            if validate_cves and not looks_like_path(target) and not target.startswith("image:"):
+                try:
+                    from .targeted_validation import validate as _tv
+                    tv_findings = _tv(
+                        findings, sc, run_dir=run_dir,
+                        artifacts_dir=artifacts_dir,
+                        on_event=lambda m: console.print(f"[dim]{m}[/]"))
+                except Exception as exc:   # validation must never abort the scan
+                    tv_findings = []
+                    console.print(f"[dim]targeted-validation: skipped ({exc})[/]")
+                if tv_findings:
+                    findings.extend(tv_findings)
+                    _nval = sum(1 for f in tv_findings if f.status == "validated")
+                    if _nval:
+                        console.print(f"[green]targeted-validation:[/] {_nval} candidate(s) "
+                                      f"promoted to validated with proof")
     except ScopeError as e:
         err.print(f"[bold red]{e}[/]")
         sys.exit(1)
@@ -775,23 +825,6 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
     # read as complete in the run-dir report. (honest-verification invariant.)
     from .report.model import write_scan_status
     write_scan_status(run_dir, target=target, scan_status=scan_status)
-
-    # Auto version->CVE correlation: read any product/version the target already
-    # disclosed (Server header, tech-detect, error-page footer) from the findings
-    # we just collected, and add the known CVEs for that version as *candidate*
-    # findings via grype's offline DB. Sends nothing extra to the target. A
-    # version match is candidate-only (applicability is config-dependent). Best
-    # effort: if grype/its DB is unavailable, log and continue — never abort the
-    # scan over the optional correlation step.
-    if correlate:
-        from .adapters import cve_match as _cve
-        cve_findings = _cve.correlate_findings(
-            findings, artifacts_dir=artifacts_dir,
-            on_event=lambda m: console.print(f"[dim]{m}[/]"))
-        if cve_findings:
-            findings.extend(cve_findings)
-            console.print(f"[green]correlation:[/] added {len(cve_findings)} "
-                          f"known CVE(s) from disclosed version(s) (candidate)")
 
     # Wire findings into the runner's run dir: stamp each with the REAL
     # audit.jsonl evidence IDs for its host, and record discovered endpoints in
