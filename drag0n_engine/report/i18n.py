@@ -332,6 +332,13 @@ _REM_EN_FALLBACKS = {
         "low": "Return generic error pages and suppress stack traces, source and version details; review why the debug page was reachable.",
         "informational": "Review the error output and suppress any stack traces, paths or version details.",
     },
+    "origin-exposure": {
+        "critical": "Firewall the origin server to accept connections only from the CDN's published IP ranges; remove origin IPs from public DNS/SPF/MX records and from non-proxied subdomains so the CDN/WAF cannot be bypassed.",
+        "high": "Firewall the origin server to accept connections only from the CDN's published IP ranges; remove origin IPs from public DNS/SPF/MX records and from non-proxied subdomains so the CDN/WAF cannot be bypassed.",
+        "medium": "Firewall the origin server to accept connections only from the CDN's published IP ranges; remove origin IPs from public DNS/SPF/MX records and from non-proxied subdomains so the CDN/WAF cannot be bypassed.",
+        "low": "Restrict the origin to the CDN's IP ranges and avoid publishing origin IPs in DNS.",
+        "informational": "Confirm the origin only accepts CDN traffic; port/TLS results on fronted hosts reflect the CDN edge, not the origin.",
+    },
     "httpx": {
         "critical": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
         "high": "Review the exposed service; disable or restrict access to unnecessary services and keep software patched.",
@@ -410,6 +417,13 @@ _REM_AR_FALLBACKS = {
         "medium": "عطِّل وضع التصحيح/التطوير على المضيفات المتاحة عبر الإنترنت وأعِد صفحات أخطاء عامّة؛ واحجب آثار التتبّع والشِّفرة ومسارات الملفات وترويسات الإصدار؛ وأزِل أو قيِّد بيئات الاختبار/التجهيز المكشوفة للعموم.",
         "low": "أعِد صفحات أخطاء عامّة واحجب آثار التتبّع والشِّفرة وتفاصيل الإصدار؛ وراجِع سبب إتاحة صفحة التصحيح.",
         "informational": "راجِع مُخرَجات الخطأ واحجب أيّ آثار تتبّع أو مسارات أو تفاصيل إصدار.",
+    },
+    "origin-exposure": {
+        "critical": "اضبط جدار حماية خادم الأصل ليقبل الاتصالات من نطاقات عناوين شبكة التوصيل (CDN) المنشورة فقط؛ وأزِل عناوين الأصل من سجلّات DNS/SPF/MX العامّة ومن النطاقات الفرعية غير الممرَّرة عبر CDN حتى لا يمكن تجاوز جدار حماية التطبيقات.",
+        "high": "اضبط جدار حماية خادم الأصل ليقبل الاتصالات من نطاقات عناوين شبكة التوصيل (CDN) المنشورة فقط؛ وأزِل عناوين الأصل من سجلّات DNS/SPF/MX العامّة ومن النطاقات الفرعية غير الممرَّرة عبر CDN حتى لا يمكن تجاوز جدار حماية التطبيقات.",
+        "medium": "اضبط جدار حماية خادم الأصل ليقبل الاتصالات من نطاقات عناوين شبكة التوصيل (CDN) المنشورة فقط؛ وأزِل عناوين الأصل من سجلّات DNS/SPF/MX العامّة ومن النطاقات الفرعية غير الممرَّرة عبر CDN حتى لا يمكن تجاوز جدار حماية التطبيقات.",
+        "low": "قيِّد خادم الأصل على نطاقات عناوين CDN وتجنَّب نشر عناوين الأصل في DNS.",
+        "informational": "تأكَّد من أنّ خادم الأصل لا يقبل إلا حركة مرور CDN؛ ونتائج المنافذ وTLS على المضيفات الممرَّرة تعكس حافة CDN لا خادم الأصل.",
     },
     "httpx": {
         "critical": "راجِع الخدمة المكشوفة؛ وعطِّل أو قيِّد الوصول إلى الخدمات غير الضروريّة وأبقِ البرمجيّات مُصحَّحة.",

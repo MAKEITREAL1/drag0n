@@ -233,6 +233,21 @@ def supervise(
             f"({ev.get('framework') or 'framework'} debug page) — promoted to {df.severity}")
     collected.extend(debug_findings)
 
+    # Origin exposure: is a CDN-fronted target leaking its real origin IP via its
+    # own DNS/SPF/MX? Passive — reads what we already collected, never bypasses
+    # the CDN or hunts the internet.
+    try:
+        from ..origin_exposure import detect as _detect_origin
+        origin_findings = _detect_origin(collected)
+    except Exception:          # detection must never abort or alter the scan
+        origin_findings = []
+    for of in origin_findings:
+        ev = of.evidence or {}
+        if ev.get("type") == "exposed-origin":
+            log(f"origin exposure: candidate origin {ev.get('candidate_origin_ips')} "
+                f"behind Cloudflare — {of.severity}")
+    collected.extend(origin_findings)
+
     # Access interference: did a WAF/rate-limiter block us mid-scan? If so, the
     # affected hosts have incomplete coverage — disclose it, never hide it.
     blocked_hosts: dict = {}
