@@ -230,6 +230,19 @@ def _render(model: ReportModel, lang: str = "en") -> str:
                 lines.append(f"  - {loc} ({fid})\n")
         if r.description:
             lines.append(f"- **{lx['f_description']}:** {r.description}\n")
+        if r.rollup_cves:
+            lines.append(f"- **{lx['rollup_cves_label']}** ({len(r.rollup_cves)}):\n")
+            for c in r.rollup_cves:
+                flags = []
+                if c.get("kev"):
+                    flags.append(lx["kev_flag"])
+                if c.get("epss") is not None:
+                    try:
+                        flags.append(f"EPSS {float(c['epss']):.2f}")
+                    except (TypeError, ValueError):
+                        pass
+                suffix = f" — {', '.join(flags)}" if flags else ""
+                lines.append(f"  - {c.get('id', '?')} [{i18n.sev(c.get('severity', 'informational'), lang)}]{suffix}\n")
         lines.append(f"- **{lx['f_impact']}:** {i18n.impact(r.kind, r.severity, lang)}\n")
         if r.response_excerpt:
             lines.append(f"- **{lx['f_response']}:** {r.response_excerpt}\n")

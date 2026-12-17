@@ -267,6 +267,7 @@ class FindingRow:
     evidence_type: str = ""            # verbatim ev["type"] (e.g. "version-cve", "subdomain")
     kev: bool = False                  # CISA Known-Exploited (from the vuln DB)
     epss: Optional[float] = None       # EPSS exploitation probability 0.0-1.0, if supplied
+    rollup_cves: list = field(default_factory=list)  # [{id,severity,kev,epss}] for a CVE rollup
 
 
 @dataclass
@@ -469,6 +470,7 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
             evidence_type=(ev.get("type") or ""),
             kev=_kev(ev),
             epss=_epss(ev),
+            rollup_cves=list(ev.get("cves") or []) if ev.get("type") == "version-cve-rollup" else [],
         ))
 
     return ReportModel(

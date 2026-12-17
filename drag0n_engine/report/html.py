@@ -121,6 +121,21 @@ def _finding_html(r: FindingRow, lang: str, lx: dict, run_id: str,
         rows.append(f'<p class="meta-row"><b>{_escape(lx["f_affected"])}</b> ({count}):</p><ul>{items}</ul>')
     if r.description:
         rows.append(f'<p class="meta-row"><b>{_escape(lx["f_description"])}:</b> {_escape(r.description)}</p>')
+    if r.rollup_cves:
+        items = []
+        for c in r.rollup_cves:
+            flags = []
+            if c.get("kev"):
+                flags.append(_escape(lx["kev_flag"]))
+            if c.get("epss") is not None:
+                try:
+                    flags.append(f"EPSS {float(c['epss']):.2f}")
+                except (TypeError, ValueError):
+                    pass
+            suffix = f" — {', '.join(flags)}" if flags else ""
+            sev_c = _escape(i18n.sev(c.get("severity", "informational"), lang))
+            items.append(f"<li><code>{_escape(str(c.get('id', '?')))}</code> [{sev_c}]{suffix}</li>")
+        rows.append(f'<p class="meta-row"><b>{_escape(lx["rollup_cves_label"])}</b> ({len(r.rollup_cves)}):</p><ul>{"".join(items)}</ul>')
     rows.append(f'<p class="meta-row"><b>{_escape(lx["f_impact"])}:</b> {_escape(i18n.impact(r.kind, r.severity, lang))}</p>')
     if r.response_excerpt:
         rows.append(f'<p class="meta-row"><b>{_escape(lx["f_response"])}:</b> <code>{_escape(r.response_excerpt)}</code></p>')

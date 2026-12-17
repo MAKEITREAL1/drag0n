@@ -847,6 +847,23 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
     from .report.model import write_scan_status
     write_scan_status(run_dir, target=target, scan_status=scan_status)
 
+    # CVE candidate rollup: collapse many version->CVE candidates for the same
+    # product+version into one finding (full CVE list preserved in evidence, any
+    # validated CVE cross-referenced), so the report shows one actionable
+    # 'upgrade X' item instead of dozens of rows. Presentation only — no status
+    # changes, nothing invented. Best-effort: never abort the scan.
+    if correlate:
+        try:
+            from .cve_rollup import rollup as _rollup
+            _before = len(findings)
+            findings = _rollup(findings)
+            if len(findings) != _before:
+                console.print(f"[green]cve-rollup:[/] collapsed version-CVE "
+                              f"candidates into {sum(1 for f in findings if (f.evidence or {}).get('type') == 'version-cve-rollup')} "
+                              f"rollup finding(s)")
+        except Exception as exc:
+            console.print(f"[dim]cve-rollup: skipped ({exc})[/]")
+
     # Wire findings into the runner's run dir: stamp each with the REAL
     # audit.jsonl evidence IDs for its host, and record discovered endpoints in
     # ledger.json (so the RECON gate + dual-graph see them). Deterministic,
