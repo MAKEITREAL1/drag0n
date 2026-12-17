@@ -43,15 +43,28 @@ def test_normal_error_pages_are_not_flagged():
 
 
 def test_detect_from_title_only_fires_without_body():
-    # httpx only captures the title; detection must still trigger (lower confidence).
+    # httpx only captures the title; with no body fetch, detection still triggers
+    # (lower confidence) rather than missing the disclosure.
     f = _httpx("test.alraziuni.edu.ye", 500, "Twig Runtime Error – Twig\\Error\\RuntimeError")
-    out = ed.detect([f])
+    out = ed.detect([f], enrich=False)
     assert len(out) == 1
     d = out[0]
     assert d.source_tool == "error-disclosure" and d.severity == "medium"
     assert d.evidence["host"] == "test.alraziuni.edu.ye"
     assert d.confidence == 0.6                 # title-only
     assert "product" not in d.evidence         # no version from a bare title
+
+
+def test_title_only_enriched_by_proxied_body_fetch():
+    # httpx gave only the title, but the bounded body fetch pulls the full trace,
+    # so the version is extracted and fed to correlation.
+    f = _httpx("test.alraziuni.edu.ye", 500, "Twig Runtime Error – Twig\\Error\\RuntimeError")
+    out = ed.detect([f], fetch=lambda url: TWIG_BODY)
+    assert len(out) == 1
+    d = out[0]
+    assert d.confidence == 0.8
+    assert d.evidence["product"] == "yii" and d.evidence["version"] == "2.0.55"
+    assert d.evidence["disclosed_paths"]
 
 
 def test_detect_body_confirmed_feeds_correlation():

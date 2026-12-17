@@ -12,16 +12,26 @@ finding. An extracted product/version is placed in the finding's evidence so the
 existing version->CVE correlation picks it up automatically, exactly like the
 banner probe.
 
-Read-only: it inspects evidence already collected and never sends new traffic.
-Conservative: only distinctive framework-debug signatures trigger, so an
-ordinary app 403/500/error page is not mistaken for a debug disclosure.
+It first inspects evidence already collected (no traffic). When a debug page is
+recognised from a title alone (httpx captures no body), it makes ONE bounded,
+scope-proxied, audited GET to that in-scope URL to pull the body and extract the
+leaked version/paths — the same active-but-bounded pattern as the banner probe,
+and only ever to a host already found in scope. Conservative: only distinctive
+framework-debug signatures trigger, so an ordinary app 403/500/error page is not
+mistaken for a debug disclosure.
 """
 from __future__ import annotations
 
+import os
 import re
+import urllib.error
+import urllib.request
 from typing import Optional
 
 from .findings import Finding
+from .proxy_preflight import require_proxy
+
+_MAX_BODY = 131072
 
 # Distinctive debug / stack-trace signatures. Each maps to a framework label.
 # Kept specific so a plain "403 Forbidden" / "500 Internal Server Error" page
@@ -107,7 +117,31 @@ def _host_of(finding) -> str:
     return str(ev.get("host") or ev.get("url") or getattr(finding, "target", None) or "?")
 
 
-def detect(findings) -> list:
+def _fetch_body(url: str, *, timeout: float = 10.0) -> Optional[str]:
+    """ONE scope-proxied GET to pull a debug page's body — same bounded,
+    audited path the banner probe uses. Returns the body (error bodies too) or
+    None if there is no reachable proxy / the fetch fails. Never raises."""
+    proxy = os.getenv("DRAG0N_HTTP_PROXY")
+    if not proxy:
+        return None
+    try:
+        require_proxy(proxy)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        req = urllib.request.Request(url, method="GET",
+                                     headers={"User-Agent": "drag0n/0.0"})
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.read(_MAX_BODY).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:      # a debug page IS often a 4xx/5xx
+        try:
+            return e.read(_MAX_BODY).decode("utf-8", "replace")
+        except Exception:
+            return None
+    except Exception:
+        return None
+
+
+def detect(findings, *, fetch=None, enrich: bool = True) -> list:
     """Return promoted information-disclosure findings — one per host whose
     captured response text looks like a framework debug page. Richer hits (a
     version or leaked paths, i.e. body-confirmed) win over title-only hits."""
@@ -132,6 +166,17 @@ def detect(findings) -> list:
     out = []
     for host, (score, info) in best.items():
         body_confirmed = bool(info["version"] or info["paths"])
+        # Title-only hit: one bounded scope-proxied GET to pull the body, so the
+        # leaked version/paths are captured and the version feeds correlation.
+        if enrich and not body_confirmed:
+            body = fetch(info["_url"]) if fetch is not None else _fetch_body(info["_url"])
+            more = classify(body) if body else None
+            if more:
+                info["version"] = info["version"] or more["version"]
+                info["product"] = info["product"] or more["product"]
+                info["framework"] = info["framework"] or more["framework"]
+                info["paths"] = info["paths"] or more["paths"]
+                body_confirmed = bool(info["version"] or info["paths"])
         evidence = {
             "type": "debug-error-disclosure",
             "host": host,
