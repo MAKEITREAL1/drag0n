@@ -222,16 +222,20 @@ def _summary_finding(attempted: list, target_hint: str) -> Optional[Finding]:
         return None
     confirmed = [a for a in attempted if a[2] == "validated"]
     no_match = [a for a in attempted if a[2] == "no-match"]
+    no_template = [a for a in attempted if a[2] == "no-template"]
     could_not = [a for a in attempted
-                 if a[2] not in ("validated", "no-match")]
+                 if a[2] not in ("validated", "no-match", "no-template")]
     parts = [f"{len(attempted)} candidate(s) attempted"]
     if confirmed:
         parts.append(f"{len(confirmed)} confirmed (validated)")
     if no_match:
         parts.append(f"{len(no_match)} ran but did not match (left candidate)")
+    if no_template:
+        parts.append(f"{len(no_template)} had no nuclei template available to test "
+                     f"(coverage limit, left candidate — not a failure)")
     if could_not:
         parts.append(f"{len(could_not)} could not be validated — host unknown, "
-                     f"template missing, proxy/tool error, or proof unanchorable "
+                     f"proxy/tool error, or proof unanchorable "
                      f"(left candidate, NOT cleared)")
     desc = (
         "drag0n ran each known-vulnerable version's own nuclei template against the "
@@ -250,6 +254,7 @@ def _summary_finding(attempted: list, target_hint: str) -> Optional[Finding]:
                           for a in attempted],
             "confirmed": len(confirmed),
             "unconfirmed": len(no_match),
+            "no_template": len(no_template),
             "inconclusive": len(could_not),
         },
         severity="informational",
@@ -305,6 +310,16 @@ def validate(
             try:
                 matches = run(tgt, cve, scope)
             except Exception as exc:  # proxy down, tool missing, run crashed
+                # "No local nuclei template for this CVE" is a coverage limit, not a
+                # tool failure — label it distinctly so 13 untestable CVEs don't read
+                # as 13 broken runs. Verdict is unchanged: still left candidate.
+                if type(exc).__name__ == "NoTemplateError" or \
+                        "no template" in str(exc).lower():
+                    attempted.append((cve, tgt, "no-template"))
+                    log(f"targeted-validation: {cve} on {tgt} — no nuclei template "
+                        f"available to test this CVE; leaving candidate "
+                        f"(coverage limit, not a tool error)")
+                    continue
                 attempted.append((cve, tgt, f"error: {exc}"))
                 log(f"targeted-validation: {cve} on {tgt} — could not run ({exc}); "
                     f"leaving candidate (NOT cleared)")

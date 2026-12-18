@@ -165,6 +165,27 @@ def test_runner_error_is_abstain_not_clean(tmp_path):
     assert findings[1].status == "candidate"
 
 
+def test_no_template_is_coverage_limit_not_error(tmp_path):
+    # nuclei has no local template for the CVE: a coverage limit, NOT a tool error.
+    # The candidate still stays uncleared, but it must be bucketed as "no_template",
+    # separate from genuine tool/proxy failures ("inconclusive").
+    from drag0n_engine.adapters.nuclei import NoTemplateError
+    host = "tomcat.example.com"
+    findings = [
+        _httpx(host, "Apache Tomcat/9.0.91"),
+        _cve_candidate("tomcat", "9.0.91", "CVE-2025-31650"),
+    ]
+    def no_tpl(t, c, s):
+        raise NoTemplateError("no nuclei template available for this selection")
+    out = tv.validate(findings, None, run_dir=_audit(tmp_path, host), runner=no_tpl)
+    assert not any(f.status == "validated" for f in out)
+    summ = [f for f in out if f.evidence.get("type") == "targeted-validation-summary"][0]
+    assert summ.evidence["no_template"] == 1
+    assert summ.evidence["inconclusive"] == 0   # not counted as a tool failure
+    assert "no nuclei template available to test" in summ.description
+    assert findings[1].status == "candidate"    # still NOT cleared
+
+
 def test_no_candidates_returns_nothing():
     assert tv.validate([_httpx("h.example.com", "nginx/1.25.0")], None) == []
 

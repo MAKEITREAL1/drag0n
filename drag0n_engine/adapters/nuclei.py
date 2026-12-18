@@ -26,6 +26,14 @@ from ..scope import Scope, ScopeError
 _SEV = {"info", "low", "medium", "high", "critical"}
 
 
+class NoTemplateError(RuntimeError):
+    """nuclei was asked for a template selection (e.g. ``-id CVE-...``) that
+    matched no locally available template. This is a COVERAGE LIMIT — there is no
+    test to run for that selection here — not a tool failure. Subclasses
+    RuntimeError so existing ``except RuntimeError`` handlers still catch it, but
+    callers that care can tell "no test available" apart from "the tool broke"."""
+
+
 def _binary() -> str:
     return os.getenv("DRAG0N_NUCLEI_BIN", "nuclei")
 
@@ -157,9 +165,18 @@ def run(
     # Non-zero exit with nothing parsed = a real failure, never "0 findings".
     # (A dead proxy, a crashed run, or a config error must not look like a clean scan.)
     if proc.returncode != 0 and not findings:
+        err = (proc.stderr or proc.stdout or "").strip()
+        # nuclei exits fatal with "no templates provided for scan" when a
+        # requested selection (e.g. -id CVE-XXXX for a CVE with no shipped
+        # template) matches nothing. That is a coverage limit, not a crash — flag
+        # it distinctly so callers don't read "no test exists" as "the tool broke".
+        if "no templates provided for scan" in err.lower():
+            raise NoTemplateError(
+                f"no nuclei template available for this selection "
+                f"(exit {proc.returncode}): {err[:500]}"
+            )
         raise RuntimeError(
-            f"nuclei failed (exit {proc.returncode}, no usable output): "
-            f"{(proc.stderr or proc.stdout or '').strip()[:500]}"
+            f"nuclei failed (exit {proc.returncode}, no usable output): {err[:500]}"
         )
 
     return findings
