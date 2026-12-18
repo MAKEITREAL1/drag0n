@@ -69,12 +69,13 @@ def _coverage_md(model: ReportModel, lx: dict) -> list[str]:
         return []
     ran = ss.get("ran") or []
     errors = ss.get("errors") or []
+    corr = ss.get("correlation_errors") or []
     cov = f"\n**{lx['scan_coverage']}:** "
     if ran:
         cov += f"{lx['coverage_ran']}: {', '.join(ran)}. "
     if not errors:
         cov += (lx["coverage_complete_reduced"]
-                if (ss.get("blocked_hosts") or {}) else lx["coverage_complete"])
+                if ((ss.get("blocked_hosts") or {}) or corr) else lx["coverage_complete"])
     out = [cov + "\n"]
     if errors:
         out.append(f"\n> ⚠ **{lx['coverage_incomplete']}**\n>\n")
@@ -86,6 +87,13 @@ def _coverage_md(model: ReportModel, lx: dict) -> list[str]:
         for host, reason in blocked.items():
             out.append(f"> - `{host}` — {reason}\n")
         out.append(f">\n> {lx['access_interference_note']}\n")
+    if corr:
+        out.append(f"\n> ⚠ **{lx['correlation_gap']}**\n>\n")
+        for c in corr:
+            label = f"{c.get('product','')} {c.get('version','')}".strip() or "?"
+            reason = str(c.get("reason") or "").strip()
+            out.append(f"> - `{label}`" + (f" — {reason}" if reason else "") + "\n")
+        out.append(f">\n> {lx['correlation_gap_note']}\n")
     return out
 
 

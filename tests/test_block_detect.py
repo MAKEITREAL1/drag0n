@@ -121,3 +121,32 @@ def test_report_discloses_interference_en_and_ar():
     assert "Access interference" in en and "ust.edu.ye" in en and "allowlist" in en
     ar = report_mod._render(model, "ar")
     assert "تداخل في الوصول" in ar
+
+
+def test_correlation_timeout_disclosed_not_read_as_complete():
+    # A version->CVE correlation timeout drops the version's CVEs from the report.
+    # The report must DISCLOSE the gap (and not read "complete"), so a reader knows
+    # the finding is missing due to a tooling timeout, not because it's fixed.
+    from drag0n_engine.report.model import _model_from_findings
+    from drag0n_engine.report import report as report_mod
+    from drag0n_engine.report import html as html_mod
+    model = _model_from_findings(
+        "run-corr", [_httpx("portal.ust.edu.ye", 200, "OK")],
+        engagement="t", domains=["ust.edu.ye"], repo_paths=[], images=[],
+        artifacts_dir="",
+        scan_status={"ran": ["httpx", "banner", "nuclei"], "errors": [],
+                     "correlation_errors": [
+                         {"product": "tomcat", "version": "9.0.91",
+                          "reason": "grype timed out"}]})
+    en = report_mod._render(model, "en")
+    assert "correlation gap" in en.lower()
+    assert "tomcat" in en and "9.0.91" in en
+    # a correlation gap means coverage is NOT complete
+    assert "All planned scanners for this run completed." not in en
+    assert "coverage was reduced on some hosts" in en
+    # VPN/network cannot cause it — the note must say so (ties to the offline step)
+    assert "VPN" in en
+    html = html_mod.render_html(model, "en")
+    assert "correlation gap" in html.lower() and "tomcat" in html
+    ar = report_mod._render(model, "ar")
+    assert "فجوة في ربط الإصدار" in ar

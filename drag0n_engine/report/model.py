@@ -303,6 +303,7 @@ def write_scan_status(run_dir, *, target: str, scan_status: dict) -> None:
     import json as _json
     from pathlib import Path as _Path
     errors = list(scan_status.get("errors") or [])
+    corr = list(scan_status.get("correlation_errors") or [])
     doc = {
         "target": target,
         "kind": scan_status.get("kind"),
@@ -310,8 +311,9 @@ def write_scan_status(run_dir, *, target: str, scan_status: dict) -> None:
         "ran": list(scan_status.get("ran") or []),
         "skipped": list(scan_status.get("skipped") or []),
         "errors": errors,
+        "correlation_errors": corr,
         "blocked_hosts": dict(scan_status.get("blocked_hosts") or {}),
-        "status": "partial_failure" if errors else "ok",
+        "status": "partial_failure" if (errors or corr) else "ok",
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     try:

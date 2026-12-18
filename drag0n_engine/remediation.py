@@ -61,6 +61,19 @@ def _action(f) -> Optional[str]:
     if ev.get("type") == "version-cve-rollup":
         p, v = ev.get("product"), ev.get("version")
         return f"Upgrade {p} beyond {v} to a fixed release." if p else None
+    # Passive detectors (error-disclosure, origin-exposure, email-dns, ...) carry
+    # no per-finding remediation string and rely on the same i18n fallback the
+    # report shows by source_tool. Use it here so the plan includes those findings
+    # too, instead of silently dropping them and leading with a lesser issue.
+    src = getattr(f, "source_tool", None)
+    if src:
+        try:
+            from .report.i18n import remediation as _i18n_rem
+            txt = _i18n_rem("en", src, getattr(f, "severity", "") or "")
+            if txt and txt.strip():
+                return txt.strip()
+        except Exception:
+            pass
     return None
 
 

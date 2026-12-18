@@ -246,7 +246,7 @@ def match(product: str, version: str, *, vendor: Optional[str] = None,
 
 
 def correlate_findings(scan_findings, *, artifacts_dir: Optional[str] = None,
-                       on_event=None) -> list[Finding]:
+                       on_event=None, status: Optional[dict] = None) -> list[Finding]:
     """Read product/version fingerprints from a list of scan findings' evidence
     (Server header, tech-detect, error-page footer) and return candidate CVE
     findings for each distinct version, via match(). Sends nothing to any target.
@@ -265,20 +265,41 @@ def correlate_findings(scan_findings, *, artifacts_dir: Optional[str] = None,
                 seen.add((fpr.product, fpr.version))
                 fps.append(fpr)
     out: list[Finding] = []
-    for fpr in fps:
+
+    def _note(product, version, reason):
+        # Record an uncorrelated version so the report can disclose that known
+        # CVEs for it are MISSING (a tooling gap, not a clean result). A step that
+        # errored or timed out must never let the report read as complete.
+        if status is None:
+            return
+        errs = status.setdefault("correlation_errors", [])
+        if (product, version) not in {(e.get("product"), e.get("version")) for e in errs}:
+            errs.append({"product": product, "version": version, "reason": reason})
+
+    for i, fpr in enumerate(fps):
         try:
             out.extend(match(fpr.product, fpr.version,
                              artifacts_dir=artifacts_dir, on_event=on_event))
+        except subprocess.TimeoutExpired as exc:
+            # grype hung on this version — skip just this one and keep going, but
+            # record the gap so the report discloses it instead of reading clean.
+            log(f"correlation skipped for {fpr.product} {fpr.version} ({exc})")
+            _note(fpr.product, fpr.version, "grype timed out")
+            continue
         except RuntimeError as exc:
-            # grype/DB unavailable — it won't help to try more fingerprints.
+            # grype/DB unavailable — it won't help to try more fingerprints; every
+            # remaining version is uncorrelated too, so record them all.
             log(f"correlation skipped ({exc})")
+            for rest in fps[i:]:
+                _note(rest.product, rest.version, "grype/DB unavailable")
             break
         except (subprocess.SubprocessError, OSError) as exc:
-            # a grype hang (TimeoutExpired) or a disk/permission error on this
-            # one version — skip just this fingerprint and keep going.
+            # a disk/permission error on this one version — skip and keep going.
             log(f"correlation skipped for {fpr.product} {fpr.version} ({exc})")
+            _note(fpr.product, fpr.version, "tool error")
             continue
         except Exception as exc:   # never let correlation abort the scan
             log(f"correlation error for {fpr.product} {fpr.version} ({exc})")
+            _note(fpr.product, fpr.version, "correlation error")
             break
     return out

@@ -806,7 +806,7 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
             if correlate:
                 from .adapters import cve_match as _cve
                 cve_findings = _cve.correlate_findings(
-                    findings, artifacts_dir=artifacts_dir,
+                    findings, artifacts_dir=artifacts_dir, status=scan_status,
                     on_event=lambda m: console.print(f"[dim]{m}[/]"))
                 if cve_findings:
                     findings.extend(cve_findings)

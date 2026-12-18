@@ -176,3 +176,76 @@ def test_correlate_findings_swallows_timeout_and_os_errors(monkeypatch):
 
     monkeypatch.setattr(_cm, "match", boom_oserror)
     assert _cm.correlate_findings([_httpx_finding("Apache Tomcat/9.0.91")]) == []
+
+
+# --- correlation coverage-honesty: a timeout/failure must be recorded in status
+# so the report can disclose the gap instead of letting it read as clean. ---
+
+class _FPR:
+    def __init__(self, product, version):
+        self.product = product
+        self.version = version
+
+
+def _seed_finding():
+    from drag0n_engine.findings import Finding
+    return Finding(title="banner", target="h", source_tool="banner",
+                   evidence={"seed": True}, severity="informational",
+                   confidence=0.5, status="candidate")
+
+
+def test_correlation_timeout_recorded_in_status(monkeypatch):
+    import subprocess
+    from drag0n_engine.adapters import fingerprint as _fp
+    from drag0n_engine.findings import Finding
+    fprs = [_FPR("tomcat", "9.0.91"), _FPR("nginx", "1.18.0")]
+    monkeypatch.setattr(_fp, "extract_from_evidence",
+                        lambda ev: fprs if (ev or {}).get("seed") else [])
+    calls = []
+
+    def fake_match(product, version, **kw):
+        calls.append((product, version))
+        if product == "tomcat":
+            raise subprocess.TimeoutExpired(cmd="grype", timeout=300)
+        return [Finding(title="cve", target="h", source_tool="cve-match",
+                        evidence={"type": "version-cve"}, severity="high",
+                        confidence=0.5, status="candidate")]
+
+    monkeypatch.setattr(cve_match, "match", fake_match)
+    status = {}
+    out = cve_match.correlate_findings([_seed_finding()], status=status)
+    # timeout on tomcat did NOT abort — nginx still correlated
+    assert ("nginx", "1.18.0") in calls and len(out) == 1
+    # and the gap is recorded for disclosure
+    assert status["correlation_errors"] == [
+        {"product": "tomcat", "version": "9.0.91", "reason": "grype timed out"}]
+
+
+def test_correlation_db_unavailable_records_all_pending(monkeypatch):
+    from drag0n_engine.adapters import fingerprint as _fp
+    fprs = [_FPR("tomcat", "9.0.91"), _FPR("nginx", "1.18.0")]
+    monkeypatch.setattr(_fp, "extract_from_evidence",
+                        lambda ev: fprs if (ev or {}).get("seed") else [])
+
+    def boom(*a, **k):
+        raise RuntimeError("grype DB not cached")
+
+    monkeypatch.setattr(cve_match, "match", boom)
+    status = {}
+    cve_match.correlate_findings([_seed_finding()], status=status)
+    # DB unavailable aborts further tries, but EVERY pending version is recorded
+    got = {(e["product"], e["version"]) for e in status["correlation_errors"]}
+    assert got == {("tomcat", "9.0.91"), ("nginx", "1.18.0")}
+
+
+def test_correlation_status_optional(monkeypatch):
+    # status is optional — correlation must still work when not tracking coverage
+    import subprocess
+    from drag0n_engine.adapters import fingerprint as _fp
+    monkeypatch.setattr(_fp, "extract_from_evidence",
+                        lambda ev: [_FPR("tomcat", "9.0.91")] if (ev or {}).get("seed") else [])
+    monkeypatch.setattr(cve_match, "match",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            subprocess.TimeoutExpired(cmd="grype", timeout=300)))
+    # no status kwarg → no crash, returns []
+    assert cve_match.correlate_findings([_seed_finding()]) == []

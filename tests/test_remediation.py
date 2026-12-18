@@ -105,3 +105,28 @@ def test_report_renders_plan_at_top_en_and_ar():
     assert "خطة المعالجة" in ar
     html = html_mod.render_html(model, "en")
     assert "Fix first" in html and "<ol>" in html
+
+
+def _detector(title, host, source_tool, severity):
+    # Passive detectors set no per-finding remediation; the plan must pull the
+    # i18n fallback by source_tool (the same text the report shows) rather than
+    # dropping the finding and leading with a lesser issue.
+    return Finding(title=title, target=f"https://{host}", source_tool=source_tool,
+                   evidence={"type": source_tool, "host": host},
+                   severity=severity, confidence=0.6, status="candidate")
+
+
+def test_detector_findings_included_via_i18n_fallback():
+    # error-disclosure (medium) and origin-exposure (medium) carry no remediation
+    # string; they must still appear in the plan AND rank above a low that has one.
+    plan = remediation.build_plan([
+        _nuclei("Self-signed certificate", "h1", "low", "Install a valid certificate."),
+        _detector("Debug/stack trace exposed", "h1", "error-disclosure", "medium"),
+        _detector("Origin IP reachable behind CDN", "h2", "origin-exposure", "medium"),
+    ])
+    sevs = [p.severity for p in plan]
+    assert "medium" in sevs and sevs.index("medium") < sevs.index("low")
+    actions = " ".join(p.action.lower() for p in plan)
+    assert "generic error" in actions          # error-disclosure fix text present
+    assert "cdn" in actions                     # origin-exposure fix text present
+    assert "certificate" in actions             # the low still included, ranked last

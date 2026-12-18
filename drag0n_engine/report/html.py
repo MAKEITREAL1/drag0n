@@ -304,12 +304,13 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
     if ss:
         ran = ss.get("ran") or []
         errors = ss.get("errors") or []
+        corr = ss.get("correlation_errors") or []
         cov = f"<b>{_escape(lx['scan_coverage'])}:</b> "
         if ran:
             cov += f"{_escape(lx['coverage_ran'])}: {', '.join(_escape(t) for t in ran)}. "
         if not errors:
             cov += _escape(lx["coverage_complete_reduced"]
-                           if (ss.get("blocked_hosts") or {}) else lx["coverage_complete"])
+                           if ((ss.get("blocked_hosts") or {}) or corr) else lx["coverage_complete"])
         p.append(f"<p>{cov}</p>")
         if errors:
             p.append(f'<p class="sensitive">⚠ <b>{_escape(lx["coverage_incomplete"])}</b></p>')
@@ -325,6 +326,16 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
                 p.append(f"<li><code>{_escape(str(host))}</code> — {_escape(str(reason))}</li>")
             p.append("</ul>")
             p.append(f'<p class="sensitive">{_escape(lx["access_interference_note"])}</p>')
+        if corr:
+            p.append(f'<p class="sensitive">⚠ <b>{_escape(lx["correlation_gap"])}</b></p>')
+            p.append("<ul>")
+            for c in corr:
+                label = f"{c.get('product','')} {c.get('version','')}".strip() or "?"
+                reason = str(c.get("reason") or "").strip()
+                tail = f" — {_escape(reason)}" if reason else ""
+                p.append(f"<li><code>{_escape(label)}</code>{tail}</li>")
+            p.append("</ul>")
+            p.append(f'<p class="sensitive">{_escape(lx["correlation_gap_note"])}</p>')
     p.append("<hr>")
 
     # Findings
