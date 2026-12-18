@@ -29,6 +29,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .findings import Finding
 from .ledger import _host_of
 
 _SEV_RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "informational": 1}
@@ -43,6 +44,11 @@ def _norm(s: Optional[str]) -> str:
 
 
 def _host(f) -> str:
+    ev = getattr(f, "evidence", None) or {}
+    if ev.get("type") == "version-cve-rollup":
+        hs = ev.get("hosts") or []
+        if hs:
+            return hs[0]
     return _host_of(getattr(f, "target", "") or "") or (getattr(f, "target", "") or "")
 
 
@@ -108,6 +114,97 @@ def _index(findings: list) -> dict:
     return out
 
 
+def _version_units(findings: list):
+    """Collapse all version-vuln findings — individual version-CVE rows AND the
+    rollup that may replace them — into one logical unit per product:
+    {version, cves:set, sev, kev, hosts}. Returns (units, rest).
+
+    This is what lets a diff compare a version's CVE SET as one thing regardless
+    of representation, so a pre-rollup run (79 rows) and a post-rollup run (one
+    rollup) for the same unchanged version read as UNCHANGED, not 79 resolved +
+    1 new. The remaining (non-version) findings are returned untouched."""
+    units: dict = {}
+    rest: list = []
+
+    def _u(p):
+        return units.setdefault(p, {"version": None, "cves": set(),
+                                    "sev": "informational", "kev": False,
+                                    "hosts": set()})
+    for f in findings:
+        ev = f.evidence or {}
+        t = ev.get("type")
+        if t == "version-cve-rollup":
+            u = _u(ev.get("product") or (f.title or ""))
+            if ev.get("version"):
+                u["version"] = ev.get("version")
+            for c in ev.get("cves") or []:
+                cid = c.get("id") if isinstance(c, dict) else c
+                if cid:
+                    u["cves"].add(cid)
+                if isinstance(c, dict) and _rank(c.get("severity")) > _rank(u["sev"]):
+                    u["sev"] = c.get("severity")
+            if _rank(f.severity) > _rank(u["sev"]):
+                u["sev"] = f.severity
+            u["kev"] = u["kev"] or bool(ev.get("kev")) or bool(ev.get("kev_cves"))
+            u["hosts"] |= set(ev.get("hosts") or [])
+        elif t == "version-cve":
+            u = _u(ev.get("product") or "")
+            if ev.get("version"):
+                u["version"] = ev.get("version")
+            if ev.get("cve"):
+                u["cves"].add(ev.get("cve"))
+            if _rank(f.severity) > _rank(u["sev"]):
+                u["sev"] = f.severity
+            u["kev"] = u["kev"] or bool(ev.get("kev"))
+        else:
+            rest.append(f)
+    return units, rest
+
+
+def _synth_unit(product: str, u: dict):
+    """A synthetic rollup-shaped Finding for a version unit, so the diff's
+    new/resolved/changed lists and renderers treat it uniformly."""
+    cves = sorted(u["cves"])
+    hosts = sorted(u["hosts"])
+    ver = u.get("version")
+    title = (f"{product} {ver} — {len(cves)} known CVEs for this version"
+             if ver else f"{product} — {len(cves)} known CVEs")
+    return Finding(
+        title=title,
+        target=hosts[0] if hosts else (f"{product} {ver}".strip() if ver else product),
+        source_tool="cve-rollup",
+        evidence={"type": "version-cve-rollup", "product": product, "version": ver,
+                  "hosts": hosts, "count": len(cves), "kev": u["kev"],
+                  "kev_cves": (["(kev)"] if u["kev"] else []),
+                  "cves": [{"id": c} for c in cves]},
+        severity=u["sev"], confidence=0.6, status="candidate",
+        description="version vulnerability set")
+
+
+def _diff_version_units(ua: dict, ub: dict, res: "DiffResult") -> None:
+    """Fold version-unit new/resolved/changed/unchanged into the result."""
+    for p in set(ua) | set(ub):
+        if p in ua and p not in ub:
+            res.resolved.append(_synth_unit(p, ua[p]))
+        elif p in ub and p not in ua:
+            res.new.append(_synth_unit(p, ub[p]))
+        else:
+            a_u, b_u = ua[p], ub[p]
+            reasons = []
+            if a_u["version"] and b_u["version"] and a_u["version"] != b_u["version"]:
+                reasons.append(f"version {a_u['version']} -> {b_u['version']}")
+            na, nb = len(a_u["cves"]), len(b_u["cves"])
+            if na != nb:
+                reasons.append(f"CVE count {na} -> {nb}")
+            elif a_u["cves"] != b_u["cves"]:
+                reasons.append("CVE set changed")
+            if reasons:
+                res.changed.append(Change(before=_synth_unit(p, a_u),
+                                          after=_synth_unit(p, b_u), reasons=reasons))
+            else:
+                res.unchanged += 1
+
+
 def _pair_reasons(a, b) -> list:
     """Why a matched (key-equal) pair counts as CHANGED, if it does."""
     reasons = []
@@ -139,7 +236,12 @@ def diff(a_findings: list, b_findings: list, *,
          a_name: str = "A", b_name: str = "B",
          a_status: Optional[dict] = None, b_status: Optional[dict] = None) -> DiffResult:
     """Compare run A (older/baseline) to run B (newer). Returns a DiffResult."""
-    a_idx, b_idx = _index(a_findings), _index(b_findings)
+    # Version-vuln findings (individual CVE rows + rollup) are compared as one
+    # logical CVE-set per product, so a representation change (rows <-> rollup)
+    # isn't mistaken for a real one; everything else diffs by semantic key.
+    ua, a_rest = _version_units(a_findings)
+    ub, b_rest = _version_units(b_findings)
+    a_idx, b_idx = _index(a_rest), _index(b_rest)
     res = DiffResult(a_name=a_name, b_name=b_name)
 
     for k in set(a_idx) | set(b_idx):
@@ -157,6 +259,8 @@ def diff(a_findings: list, b_findings: list, *,
                 res.changed.append(Change(before=a0, after=b0, reasons=reasons))
             else:
                 res.unchanged += len(b_list)
+
+    _diff_version_units(ua, ub, res)
 
     res.new.sort(key=lambda f: _rank(f.severity), reverse=True)
     res.resolved.sort(key=lambda f: _rank(f.severity), reverse=True)

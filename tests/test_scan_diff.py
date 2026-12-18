@@ -70,14 +70,29 @@ def test_new_resolved_unchanged():
 
 def test_candidate_to_validated_is_change_and_highlight():
     a = [_cve_candidate("CVE-2025-24813", "portal.ust.edu.ye")]
-    # same CVE on same host, now validated (note: validated key differs from cve key,
-    # so model the realistic case where the candidate rolled into a validated finding)
     b = [_validated("CVE-2025-24813", "portal.ust.edu.ye")]
-    # keys differ (cve vs validated) -> one resolved + one new; highlight still flags KEV? no.
     res = scan_diff.diff(a, b)
-    # The candidate is gone and a validated finding appeared:
-    assert any(f.evidence.get("type") == "version-cve" for f in res.resolved)
+    # The version-CVE set collapses to a product unit; with no version-CVE in B it
+    # resolves, and the validated finding (a separate type) appears as new.
+    assert any(f.evidence.get("product") == "tomcat"
+               and f.evidence.get("type") == "version-cve-rollup" for f in res.resolved)
     assert any(f.evidence.get("type") == "targeted-validation" for f in res.new)
+
+
+def test_representation_change_rows_to_rollup_is_not_a_real_change():
+    # Pre-rollup run: 79 individual CVE rows. Post-rollup run: one rollup, same
+    # version, same CVE set. This must read as UNCHANGED, not 79 resolved + 1 new,
+    # and must NOT raise a false "NEW KEV" highlight.
+    cves = [f"CVE-x-{i}" for i in range(79)]
+    a = [_cve_candidate(c, "portal") for c in cves]
+    a[0].evidence["kev"] = True
+    b = [_rollup("tomcat", "9.0.91", 79, "portal", kev_cves=["CVE-x-0"])]
+    # make the rollup's cve ids match the individuals so the SETS are equal
+    b[0].evidence["cves"] = [{"id": c, "severity": "high"} for c in cves]
+    res = scan_diff.diff(a, b)
+    assert not res.new and not res.resolved and res.changed_count == 0
+    assert res.unchanged == 1
+    assert not any("KEV" in h for h in res.highlights)
 
 
 def test_status_change_on_matched_key_is_confirmed_highlight():
