@@ -73,7 +73,8 @@ def _coverage_md(model: ReportModel, lx: dict) -> list[str]:
     if ran:
         cov += f"{lx['coverage_ran']}: {', '.join(ran)}. "
     if not errors:
-        cov += lx["coverage_complete"]
+        cov += (lx["coverage_complete_reduced"]
+                if (ss.get("blocked_hosts") or {}) else lx["coverage_complete"])
     out = [cov + "\n"]
     if errors:
         out.append(f"\n> ⚠ **{lx['coverage_incomplete']}**\n>\n")

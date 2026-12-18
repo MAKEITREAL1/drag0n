@@ -84,6 +84,26 @@ def test_httpx_adapter_puts_title_in_evidence():
     assert "Wordfence" in (block_detect.classify(f.evidence) or "")
 
 
+def test_coverage_says_reduced_not_complete_when_blocked():
+    # With a blocked host and no scanner errors, coverage must not read a flat
+    # "All planned scanners completed" — it softens to note reduced coverage.
+    from drag0n_engine.report.model import _model_from_findings
+    from drag0n_engine.report import report as report_mod
+    f = Finding(title="Your access to this site has been limited by the site owner",
+                target="https://ust.edu.ye", source_tool="httpx",
+                evidence={"host": "ust.edu.ye", "status_code": 503,
+                          "title": "Your access to this site has been limited by the site owner"},
+                severity="informational", confidence=0.8, status="candidate",
+                description="httpx probe")
+    model = _model_from_findings("run-cov", [f], engagement="t", domains=["ust.edu.ye"],
+                                 repo_paths=[], images=[], artifacts_dir="",
+                                 scan_status={"ran": ["httpx"], "errors": [],
+                                              "blocked_hosts": {"ust.edu.ye": "Wordfence (HTTP 503)"}})
+    en = report_mod._render(model, "en")
+    assert "coverage was reduced on some hosts" in en
+    assert "All planned scanners for this run completed." not in en
+
+
 def test_report_discloses_interference_en_and_ar():
     from drag0n_engine.report.model import _model_from_findings
     from drag0n_engine.report import report as report_mod

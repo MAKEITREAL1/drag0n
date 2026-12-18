@@ -613,6 +613,12 @@ _SEV_STYLE = {
                    "and proxied. A match promotes the candidate to a 'validated' "
                    "finding with the request/response as proof; a non-match leaves it "
                    "a candidate (never cleared). Bounded (top candidates only).")
+@click.option("--probe-files/--no-probe-files", "probe_files", default=True, show_default=True,
+              help="For a web target, probe a short curated list of sensitive paths "
+                   "(.git/config, .env, backups, private keys, server-status, …) "
+                   "against each live host, scope-enforced and proxied. A path is "
+                   "reported ONLY when the response body matches that file's content "
+                   "signature (a bare 200 / soft-404 never counts).")
 @click.option("--scan-ua", "scan_ua", default=None,
               help="Send this User-Agent on httpx/nuclei probes so an authorized "
                    "client can allowlist drag0n's traffic in their WAF. This "
@@ -689,7 +695,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, scan_ua, scan_headers, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, probe_files, scan_ua, scan_headers, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (portscan + httpx probe + banner + nuclei), a local
@@ -830,6 +836,23 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
                     if _nval:
                         console.print(f"[green]targeted-validation:[/] {_nval} candidate(s) "
                                       f"promoted to validated with proof")
+
+            # Exposed-file probe: curated sensitive paths vs each live host,
+            # through THIS scope proxy, reported only on a content-signature
+            # match (soft-404 safe). Opt out with --no-probe-files. Best-effort.
+            if probe_files and not looks_like_path(target) and not target.startswith("image:"):
+                try:
+                    from .exposed_files import probe as _probe_files
+                    ef_findings = _probe_files(
+                        findings, sc, run_dir=run_dir,
+                        on_event=lambda m: console.print(f"[dim]{m}[/]"))
+                except Exception as exc:   # probing must never abort the scan
+                    ef_findings = []
+                    console.print(f"[dim]exposed-files: skipped ({exc})[/]")
+                if ef_findings:
+                    findings.extend(ef_findings)
+                    console.print(f"[green]exposed-files:[/] {len(ef_findings)} "
+                                  f"sensitive file(s)/endpoint(s) exposed")
     except ScopeError as e:
         err.print(f"[bold red]{e}[/]")
         sys.exit(1)

@@ -308,7 +308,8 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
         if ran:
             cov += f"{_escape(lx['coverage_ran'])}: {', '.join(_escape(t) for t in ran)}. "
         if not errors:
-            cov += _escape(lx["coverage_complete"])
+            cov += _escape(lx["coverage_complete_reduced"]
+                           if (ss.get("blocked_hosts") or {}) else lx["coverage_complete"])
         p.append(f"<p>{cov}</p>")
         if errors:
             p.append(f'<p class="sensitive">⚠ <b>{_escape(lx["coverage_incomplete"])}</b></p>')

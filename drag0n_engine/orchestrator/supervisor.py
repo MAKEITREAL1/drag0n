@@ -248,6 +248,18 @@ def supervise(
                 f"behind Cloudflare — {of.severity}")
     collected.extend(origin_findings)
 
+    # Email/DNS posture: read the SPF/DMARC records we already pulled and flag
+    # anti-spoofing misconfigurations (permissive SPF, unenforced DMARC).
+    # Passive — evaluates records actually present, never asserts absence.
+    try:
+        from ..email_dns import detect as _detect_email
+        email_findings = _detect_email(collected)
+    except Exception:          # detection must never abort or alter the scan
+        email_findings = []
+    for ef in email_findings:
+        log(f"email/dns posture: {(ef.evidence or {}).get('domain')} — {ef.title.split(' — ')[0]} ({ef.severity})")
+    collected.extend(email_findings)
+
     # Access interference: did a WAF/rate-limiter block us mid-scan? If so, the
     # affected hosts have incomplete coverage — disclose it, never hide it.
     blocked_hosts: dict = {}
