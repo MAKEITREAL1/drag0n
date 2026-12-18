@@ -110,6 +110,7 @@ def run(
     timeout: int = 900,
     extra_args: Optional[list[str]] = None,
     artifacts_dir: Optional[str] = None,
+    templates_dir: Optional[str] = None,
     **kwargs,
 ) -> list[Finding]:
     """Run nuclei against `target`. Raises ScopeError if target is out of scope.
@@ -134,6 +135,11 @@ def run(
         "-duc",  # disable update check: no phone-home for engine/template updates
         "-ni",  # Disable phone-home interactsh
     ]
+    if templates_dir:
+        # Load templates from a specific directory (drag0n's curated SAFE templates)
+        # instead of the default store. Combined with "-id <cve>" in extra_args, it
+        # runs only that CVE's template from this dir.
+        cmd += ["-t", templates_dir]
     if severity:
         cmd += ["-severity", severity]
     if tags:

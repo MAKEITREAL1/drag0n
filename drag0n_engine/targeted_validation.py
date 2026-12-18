@@ -120,19 +120,58 @@ def _version_target_map(findings: list) -> dict:
     return out
 
 
-def _default_runner(timeout: int, artifacts_dir: Optional[str]) -> Runner:
+def _has_templates(path) -> bool:
+    """True if ``path`` is a directory holding at least one nuclei template."""
+    try:
+        p = Path(path)
+        return p.is_dir() and (any(p.rglob("*.yaml")) or any(p.rglob("*.yml")))
+    except Exception:
+        return False
+
+
+def _resolve_templates_dir(explicit: Optional[str] = None) -> Optional[str]:
+    """Locate drag0n's curated SAFE detection-template directory, or None.
+
+    Order: an explicit path, then $DRAG0N_NUCLEI_TEMPLATES, then the repo's
+    ``nuclei-templates/``. Returns a path only if it actually contains templates,
+    so an empty dir is treated as "no custom templates" (never passed to nuclei)."""
+    import os
+    cand = explicit or os.getenv("DRAG0N_NUCLEI_TEMPLATES")
+    if not cand:
+        cand = str(Path(__file__).resolve().parent.parent / "nuclei-templates")
+    return cand if _has_templates(cand) else None
+
+
+def _default_runner(timeout: int, artifacts_dir: Optional[str],
+                    templates_dir: Optional[str] = None) -> Runner:
     """A runner that drives the real nuclei adapter with ONLY the CVE's template.
 
     ``-id <cve>`` runs the single template whose id is that CVE; the adapter
     checks scope and requires the scope proxy before spawning, so this cannot
-    reach an out-of-scope host or bypass enforcement."""
+    reach an out-of-scope host or bypass enforcement.
+
+    If the public template store has no template for the CVE (NoTemplateError)
+    and drag0n ships a curated SAFE detection template for it in ``templates_dir``,
+    retry against that dir. The custom templates are detection-only and
+    non-destructive by policy (see nuclei-templates/README); this only widens
+    *what can be checked*, never how — scope and proxy enforcement are unchanged."""
     def run(target: str, cve_id: str, scope) -> list:
         from .adapters import nuclei
-        return nuclei.run(
-            target, scope,
-            extra_args=["-id", cve_id],
-            timeout=timeout, artifacts_dir=artifacts_dir,
-        )
+        try:
+            return nuclei.run(
+                target, scope,
+                extra_args=["-id", cve_id],
+                timeout=timeout, artifacts_dir=artifacts_dir,
+            )
+        except nuclei.NoTemplateError:
+            if templates_dir and _has_templates(templates_dir):
+                return nuclei.run(
+                    target, scope,
+                    extra_args=["-id", cve_id],
+                    templates_dir=templates_dir,
+                    timeout=timeout, artifacts_dir=artifacts_dir,
+                )
+            raise  # no custom template either → honest no-template abstain
     return run
 
 
@@ -274,6 +313,7 @@ def validate(
     max_templates: int = 15,
     timeout: int = 300,
     artifacts_dir: Optional[str] = None,
+    templates_dir: Optional[str] = None,
     on_event: Optional[Callable[[str], None]] = None,
 ) -> list:
     """Run targeted validation and return the NEW findings it produced.
@@ -285,7 +325,8 @@ def validate(
     its candidates to ``findings``.
     """
     log = on_event or (lambda _m: None)
-    run = runner or _default_runner(timeout, artifacts_dir)
+    run = runner or _default_runner(
+        timeout, artifacts_dir, templates_dir=_resolve_templates_dir(templates_dir))
     cands = select_candidates(findings, max_templates=max_templates)
     if not cands:
         return []

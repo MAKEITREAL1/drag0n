@@ -221,3 +221,48 @@ def test_report_renders_validated_en_and_ar(tmp_path):
     ar = report_mod._render(model, "ar")
     assert "مؤكَّدة" in ar          # "validated" status word
     assert "CVE-2024-50379" in ar   # identifiers stay verbatim
+
+
+# --- custom SAFE-template directory fallback -------------------------------
+
+def test_has_templates_detects_yaml(tmp_path):
+    assert tv._has_templates(str(tmp_path)) is False       # empty dir → no templates
+    (tmp_path / "CVE-2025-1.yaml").write_text("id: CVE-2025-1\n", encoding="utf-8")
+    assert tv._has_templates(str(tmp_path)) is True
+
+
+def test_runner_falls_back_to_custom_templates_when_store_misses(tmp_path, monkeypatch):
+    # Public store has no template (NoTemplateError) → drag0n retries against its
+    # curated SAFE-template dir, which DOES carry one.
+    from drag0n_engine.adapters import nuclei
+    tdir = tmp_path / "nuclei-templates"
+    tdir.mkdir()
+    (tdir / "CVE-X.yaml").write_text("id: CVE-X\n", encoding="utf-8")
+    seen = []
+
+    def fake_run(target, scope, *, extra_args=None, templates_dir=None, **kw):
+        seen.append(templates_dir)
+        if templates_dir is None:
+            raise nuclei.NoTemplateError("no nuclei template available")
+        return ["MATCH"]
+
+    monkeypatch.setattr(nuclei, "run", fake_run)
+    runner = tv._default_runner(timeout=10, artifacts_dir=None, templates_dir=str(tdir))
+    assert runner("https://h", "CVE-X", None) == ["MATCH"]
+    assert seen == [None, str(tdir)]   # tried public store, then fell back to custom dir
+
+
+def test_runner_no_fallback_when_custom_dir_empty(tmp_path, monkeypatch):
+    # No template anywhere → NoTemplateError propagates (honest no-template abstain),
+    # never silently swallowed.
+    import pytest
+    from drag0n_engine.adapters import nuclei
+
+    def fake_run(target, scope, *, extra_args=None, templates_dir=None, **kw):
+        raise nuclei.NoTemplateError("none")
+
+    monkeypatch.setattr(nuclei, "run", fake_run)
+    runner = tv._default_runner(timeout=10, artifacts_dir=None,
+                                templates_dir=str(tmp_path))  # empty dir
+    with pytest.raises(nuclei.NoTemplateError):
+        runner("https://h", "CVE-Y", None)
