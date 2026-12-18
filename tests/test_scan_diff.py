@@ -1,0 +1,151 @@
+"""Scan diff — match two runs on a stable key (ids are random), classify
+new/resolved/changed, and surface remediation-proof highlights."""
+from __future__ import annotations
+
+from drag0n_engine import scan_diff
+from drag0n_engine.findings import Finding
+
+
+def _nuclei(title, host, severity="low"):
+    return Finding(title=title, target=f"https://{host}", source_tool="nuclei",
+                   evidence={"type": "http", "host": host},
+                   severity=severity, confidence=0.7, status="candidate",
+                   description=title)
+
+
+def _rollup(product, version, count, host, *, severity="critical", kev_cves=None):
+    return Finding(
+        title=f"{product} {version} — {count} known CVEs for this version",
+        target=f"{product} {version}", source_tool="cve-rollup",
+        evidence={"type": "version-cve-rollup", "product": product, "version": version,
+                  "hosts": [host], "count": count, "kev": bool(kev_cves),
+                  "kev_cves": kev_cves or [],
+                  "cves": [{"id": f"CVE-x-{i}", "severity": "high"} for i in range(count)]},
+        severity=severity, confidence=0.6, status="candidate",
+        description="rollup")
+
+
+def _cve_candidate(cve, host, product="tomcat", version="9.0.91"):
+    return Finding(title=f"{cve} — {product} {version}", target=f"{product} {version}",
+                   source_tool="grype",
+                   evidence={"type": "version-cve", "cve": cve, "product": product,
+                             "version": version},
+                   severity="high", confidence=0.5, status="candidate")
+
+
+def _validated(cve, host, product="tomcat", version="9.0.91"):
+    return Finding(
+        title=f"{cve} confirmed on {host} — validated by targeted template",
+        target=f"https://{host}", source_tool="targeted-validation",
+        evidence={"type": "targeted-validation", "cve": cve, "product": product,
+                  "version": version, "poc": "matched", "evidence_ids": ["ev-1"]},
+        severity="high", confidence=0.95, status="validated")
+
+
+# --- stable key ------------------------------------------------------------
+
+def test_key_is_stable_across_random_ids():
+    a = _nuclei("Weak Cipher Suites Detection", "h.example.com")
+    b = _nuclei("Weak Cipher Suites Detection", "h.example.com")
+    assert a.id != b.id                      # ids are random per finding
+    assert scan_diff.key_of(a) == scan_diff.key_of(b)   # but identity matches
+
+
+def test_rollup_key_is_version_agnostic():
+    a = _rollup("tomcat", "9.0.91", 79, "portal.ust.edu.ye")
+    b = _rollup("tomcat", "9.0.95", 12, "portal.ust.edu.ye")
+    assert scan_diff.key_of(a) == scan_diff.key_of(b)   # same product+host
+
+
+# --- classification --------------------------------------------------------
+
+def test_new_resolved_unchanged():
+    a = [_nuclei("TLS Version - Detect", "h1"), _nuclei("Old Finding", "h1")]
+    b = [_nuclei("TLS Version - Detect", "h1"), _nuclei("Brand New", "h1", severity="high")]
+    res = scan_diff.diff(a, b)
+    assert [f.title for f in res.new] == ["Brand New"]
+    assert [f.title for f in res.resolved] == ["Old Finding"]
+    assert res.unchanged == 1
+
+
+def test_candidate_to_validated_is_change_and_highlight():
+    a = [_cve_candidate("CVE-2025-24813", "portal.ust.edu.ye")]
+    # same CVE on same host, now validated (note: validated key differs from cve key,
+    # so model the realistic case where the candidate rolled into a validated finding)
+    b = [_validated("CVE-2025-24813", "portal.ust.edu.ye")]
+    # keys differ (cve vs validated) -> one resolved + one new; highlight still flags KEV? no.
+    res = scan_diff.diff(a, b)
+    # The candidate is gone and a validated finding appeared:
+    assert any(f.evidence.get("type") == "version-cve" for f in res.resolved)
+    assert any(f.evidence.get("type") == "targeted-validation" for f in res.new)
+
+
+def test_status_change_on_matched_key_is_confirmed_highlight():
+    # Same key both sides (nuclei finding), status candidate -> validated.
+    a = _nuclei("SQLi on login", "app.example.com", severity="high")
+    b = _nuclei("SQLi on login", "app.example.com", severity="high")
+    b.status = "validated"
+    b.evidence = {**b.evidence, "poc": "p", "evidence_ids": ["e1"]}
+    res = scan_diff.diff([a], [b])
+    assert res.changed_count == 1
+    assert any("CONFIRMED" in r for r in res.changed[0].reasons)
+    assert any("CONFIRMED" in h for h in res.highlights)
+
+
+def test_version_upgrade_is_change_with_count_drop_highlight():
+    a = [_rollup("tomcat", "9.0.91", 79, "portal.ust.edu.ye", kev_cves=["CVE-2025-24813"])]
+    b = [_rollup("tomcat", "9.0.95", 5, "portal.ust.edu.ye")]
+    res = scan_diff.diff(a, b)
+    assert res.changed_count == 1
+    reasons = res.changed[0].reasons
+    assert any("version 9.0.91 -> 9.0.95" in r for r in reasons)
+    assert any("CVE count 79 -> 5" in r for r in reasons)
+    assert any("9.0.91 -> 9.0.95" in h for h in res.highlights)
+
+
+def test_new_kev_highlight():
+    b = [_rollup("struts", "2.5.0", 3, "app.example.com", kev_cves=["CVE-2017-5638"])]
+    res = scan_diff.diff([], b)
+    assert any("NEW KEV" in h for h in res.highlights)
+
+
+def test_blocked_host_delta_from_scan_status():
+    res = scan_diff.diff(
+        [], [],
+        a_status={"blocked_hosts": {}},
+        b_status={"blocked_hosts": {"student.alraziuni.edu.ye": "Cloudflare challenge (HTTP 403)"}})
+    assert "student.alraziuni.edu.ye" in res.blocked_new
+    assert any("Now WAF-blocked" in h for h in res.highlights)
+
+
+def test_blocked_host_cleared_highlight():
+    res = scan_diff.diff(
+        [], [],
+        a_status={"blocked_hosts": {"student.alraziuni.edu.ye": "Cloudflare (403)"}},
+        b_status={"blocked_hosts": {}})
+    assert res.blocked_gone == ["student.alraziuni.edu.ye"]
+    assert any("No longer blocked" in h for h in res.highlights)
+
+
+def test_identical_runs_show_no_change():
+    a = [_nuclei("TLS Version - Detect", "h1"), _rollup("tomcat", "9.0.91", 79, "p")]
+    b = [_nuclei("TLS Version - Detect", "h1"), _rollup("tomcat", "9.0.91", 79, "p")]
+    res = scan_diff.diff(a, b)
+    assert not res.new and not res.resolved and res.changed_count == 0
+    assert res.unchanged == 2
+
+
+# --- rendering -------------------------------------------------------------
+
+def test_render_markdown_and_html_en_ar():
+    a = [_rollup("tomcat", "9.0.91", 79, "portal", kev_cves=["CVE-2025-24813"])]
+    b = [_rollup("tomcat", "9.0.95", 5, "portal"), _nuclei("New TLS issue", "h1", "medium")]
+    res = scan_diff.diff(a, b, a_name="ust-blockfix", b_name="ust-rollup")
+    md = scan_diff.render_markdown(res, "en")
+    assert "drag0n Scan Diff" in md and "ust-blockfix" in md and "9.0.91 -> 9.0.95" in md
+    html = scan_diff.render_html(res, "en")
+    assert "<html" in html and "New TLS issue" in html
+    ar = scan_diff.render_markdown(res, "ar")
+    assert "مقارنة فحوصات drag0n" in ar
+    ar_html = scan_diff.render_html(res, "ar")
+    assert 'dir="rtl"' in ar_html

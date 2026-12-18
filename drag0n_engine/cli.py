@@ -1056,6 +1056,75 @@ def report_cmd(run_dir, lang, report_path, html_path, engagement):
     console.print(f"[dim]{model.total} finding(s) from {run_dir} (lang={lang})[/]")
 
 
+@main.command("diff")
+@click.argument("run_a")
+@click.argument("run_b")
+@click.option("--lang", type=click.Choice(["en", "ar"]), default="en", show_default=True,
+              help="Diff report language ('ar' = right-to-left Arabic).")
+@click.option("--md", "md_path", default=None, help="Write the Markdown diff to this path.")
+@click.option("--html", "html_path", default=None, help="Write the HTML diff to this path.")
+def diff_cmd(run_a, run_b, lang, md_path, html_path):
+    """Compare two run directories and show what changed between them.
+
+    RUN_A is the baseline (older) run dir, RUN_B the newer. Matches findings on a
+    stable semantic key (not their random ids), then reports what is new,
+    resolved, or changed since RUN_A — with highlights for a CVE newly confirmed,
+    a component version upgraded, or a host newly WAF-blocked. Reads
+    findings/*.json + scan_status.json from each run dir; never re-scans."""
+    from .report.model import findings_from_run_dir, read_scan_status
+    from .scan_diff import diff as _diff, render_markdown, render_html
+
+    a_f, b_f = findings_from_run_dir(run_a), findings_from_run_dir(run_b)
+    if not os.path.isdir(os.path.join(run_a, "findings")):
+        err.print(f"[bold red]No findings/ in {run_a}[/] — is it a drag0n run dir?")
+        sys.exit(2)
+    if not os.path.isdir(os.path.join(run_b, "findings")):
+        err.print(f"[bold red]No findings/ in {run_b}[/] — is it a drag0n run dir?")
+        sys.exit(2)
+
+    res = _diff(a_f, b_f,
+                a_name=os.path.basename(os.path.normpath(run_a)),
+                b_name=os.path.basename(os.path.normpath(run_b)),
+                a_status=read_scan_status(run_a), b_status=read_scan_status(run_b))
+
+    console.print(f"[bold]diff[/] {res.a_name} \u2192 {res.b_name}: "
+                  f"[green]{len(res.new)} new[/], [cyan]{len(res.resolved)} resolved[/], "
+                  f"[yellow]{res.changed_count} changed[/], {res.unchanged} unchanged")
+    if res.highlights:
+        console.print(f"\n[bold]Highlights[/]")
+        for h in res.highlights:
+            console.print(f"  {h}")
+    if res.new:
+        console.print(f"\n[bold]New[/]")
+        for f in res.new:
+            console.print(f"  [{f.severity}] {f.title} — {_sd_host(f)}")
+    if res.resolved:
+        console.print(f"\n[bold]Resolved[/]")
+        for f in res.resolved:
+            console.print(f"  [{f.severity}] {f.title} — {_sd_host(f)}")
+    if res.changed:
+        console.print(f"\n[bold]Changed[/]")
+        for c in res.changed:
+            console.print(f"  {c.after.title} — {_sd_host(c.after)}: {'; '.join(c.reasons)}")
+
+    if not md_path and not html_path:
+        md_path = os.path.join(run_b, f"diff-from-{res.a_name}.{lang}.md")
+        html_path = os.path.join(run_b, f"diff-from-{res.a_name}.{lang}.html")
+    if md_path:
+        with open(md_path, "w", encoding="utf-8") as fh:
+            fh.write(render_markdown(res, lang))
+        console.print(f"\n[green]diff written[/] -> {md_path}")
+    if html_path:
+        with open(html_path, "w", encoding="utf-8") as fh:
+            fh.write(render_html(res, lang))
+        console.print(f"[green]HTML diff written[/] -> {html_path}")
+
+
+def _sd_host(f):
+    from .scan_diff import _host
+    return _host(f)
+
+
 @main.command("tui")
 @click.option("--runs-dir", "runs_dir", default="runs", show_default=True,
               help="Directory of run folders to browse.")
