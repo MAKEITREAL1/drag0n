@@ -157,6 +157,23 @@ def _render(model: ReportModel, lang: str = "en") -> str:
         lines.append(f"- **{lx['needs_human_review']}:** {model.needs_human_review}\n")
     lines.append("\n---\n\n")
 
+    # Remediation plan — the ordered "fix this first" list, grouped by fix.
+    if model.remediation_plan:
+        lines.append(f"## {lx['remediation_plan']}\n\n")
+        lines.append(f"> {lx['remediation_plan_note']}\n\n")
+        for item in model.remediation_plan:
+            tags = [f"{i18n.sev(item.severity, lang)}"]
+            if item.validated:
+                tags.append(lx["rem_validated"])
+            if item.kev:
+                tags.append(lx["kev_flag"])
+            if item.epss_max >= 0.5:
+                tags.append(f"EPSS {item.epss_max:.2f}")
+            covers = f" — {lx['rem_clears']} {item.count}" if item.count > 1 else ""
+            where = f" ({lx['rem_affects']}: {', '.join(item.hosts)})" if item.hosts else ""
+            lines.append(f"{item.priority}. **[{' · '.join(tags)}]** {item.action}{covers}{where}\n")
+        lines.append("\n---\n\n")
+
     # Scope & Methodology (PTES)
     lang_key = lang if lang in i18n.METHODOLOGY else "en"
     lines.append(f"## {lx['scope_methodology']}\n\n")

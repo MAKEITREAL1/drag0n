@@ -261,6 +261,25 @@ def render_html(model: ReportModel, lang: str = "en") -> str:
         p.append(f"<p><b>{_escape(lx['needs_human_review'])}:</b> {model.needs_human_review}</p>")
     p.append("<hr>")
 
+    # Remediation plan — ordered "fix this first" list, grouped by fix.
+    if model.remediation_plan:
+        p.append(f"<h2>{_escape(lx['remediation_plan'])}</h2>")
+        p.append(f'<p class="sensitive">{_escape(lx["remediation_plan_note"])}</p>')
+        p.append("<ol>")
+        for item in model.remediation_plan:
+            tags = [_escape(i18n.sev(item.severity, lang))]
+            if item.validated:
+                tags.append(_escape(lx["rem_validated"]))
+            if item.kev:
+                tags.append(_escape(lx["kev_flag"]))
+            if item.epss_max >= 0.5:
+                tags.append(f"EPSS {item.epss_max:.2f}")
+            covers = f" — {_escape(lx['rem_clears'])} {item.count}" if item.count > 1 else ""
+            where = (f' ({_escape(lx["rem_affects"])}: '
+                     f'{", ".join(_escape(h) for h in item.hosts)})' if item.hosts else "")
+            p.append(f"<li><b>[{' · '.join(tags)}]</b> {_escape(item.action)}{covers}{where}</li>")
+        p.append("</ol><hr>")
+
     # Scope & Methodology
     p.append(f"<h2>{_escape(lx['scope_methodology'])}</h2>")
     p.append(f"<p><b>{_escape(lx['targets'])}:</b> {tgt}</p>")

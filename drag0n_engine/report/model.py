@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from ..findings import Finding, FindingStore
+from ..remediation import build_plan as _build_plan
 from ..scope import Scope
 from ..exploit.audit import AUDIT_FILENAME
 
@@ -291,6 +292,7 @@ class ReportModel:
     kev_count: int = 0                   # # findings flagged CISA Known-Exploited
     high_epss_count: int = 0             # # findings with EPSS >= 0.5
     kev_cves: list = field(default_factory=list)   # KEV CVE ids, priority order
+    remediation_plan: list = field(default_factory=list)  # ordered PlanItem list
 
 
 def write_scan_status(run_dir, *, target: str, scan_status: dict) -> None:
@@ -493,6 +495,7 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
         kev_count=len(kev_cves),
         high_epss_count=high_epss_count,
         kev_cves=kev_cves,
+        remediation_plan=_build_plan(findings_sorted),
     )
 
 
