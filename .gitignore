@@ -24,3 +24,7 @@ config/answer-key*.json
 
 # dev artifact
 asset-graph.json
+
+# scan reports / engagement outputs — never commit
+/*-src*.html
+/*-src*.md
