@@ -1,0 +1,16 @@
+{
+  "_about": "Favicon mmh3 (MurmurHash3) signature map for drag0n's passive tech-fingerprint hint. Each top-level key is the canonical signed 32-bit mmh3 hash (base-10 string) of a favicon's base64-encoded body, exactly as projectdiscovery httpx -favicon reports it. On a live probe, a hash that matches a key here produces a CANDIDATE technology hint (never a validated verdict); a hash with no match is simply recorded as evidence and nothing is asserted.",
+  "_schema": {
+    "<mmh3-signed-int-as-string>": {
+      "name": "human product/tech label",
+      "note": "what the match suggests and how to corroborate it",
+      "source": "provenance of this signature — where the hash was verified"
+    }
+  },
+  "_how_to_add": "Compute a favicon's hash the same way httpx does: base64-encode the raw favicon bytes, then mmh3.hash() that base64 text (Python: import mmh3,base64,codecs; mmh3.hash(codecs.encode(base64.b64encode(raw),'utf-8'))). Add the signed int (as a string) as a key. ONLY add signatures you have verified against a known host — drag0n ships none it cannot stand behind, because a wrong signature manufactures a false fingerprint.",
+  "_example": {
+    "name": "Example Appliance Admin Panel",
+    "note": "Documentation-only entry (key is underscore-prefixed, so the loader skips it). Shows the record shape; it never matches live traffic.",
+    "source": "n/a — illustrative"
+  }
+}

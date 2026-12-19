@@ -184,3 +184,124 @@ def test_python_httpx_detection_raises(scope, monkeypatch, tmp_path):
     err = str(excinfo.value)
     assert "Python httpx CLI" in err, err
     assert "DRAG0N_HTTPX_BIN" in err, err
+
+
+# --- B1.1: cert-SAN discovery + favicon fingerprinting -----------------------
+
+import json as _json  # noqa: E402  (local alias; module already imports json)
+
+from drag0n_engine.adapters import favicon as _favicon  # noqa: E402
+
+# A probe line carrying SANs (mixed spellings) and a favicon hash.
+_SAN_LINE = {
+    "url": "https://example.invalid",
+    "final_url": "https://example.invalid",
+    "scheme": "https", "host": "example.invalid", "port": 443, "path": "/",
+    "status_code": 200, "title": "Example", "webserver": "nginx",
+    "favicon": "116323821",
+    "tls": {
+        "issuer_cn": "R3",
+        "subject_cn": "example.invalid",
+        # own host + two in-scope subdomains (one DNS:-prefixed), one
+        # out-of-scope name, one wildcard.
+        "subject_an": [
+            "example.invalid",
+            "mail.example.invalid",
+            "DNS:api.example.invalid",
+            "other-domain.invalid",
+            "*.example.invalid",
+        ],
+    },
+}
+
+
+def _fake_httpx_line(tmp_path, line):
+    return make_fake_binary(tmp_path, "httpx", f"echo '{_json.dumps(line)}'\n")
+
+
+def test_extract_sans_pure():
+    """SAN extraction normalises DNS: prefixes, case, trailing dots, dedupes."""
+    tls = {"subject_an": ["DNS:Mail.Example.invalid.", "mail.example.invalid",
+                          "*.Example.Invalid", "bad", "bad"]}
+    sans = httpx._extract_sans(tls)
+    assert sans == ["mail.example.invalid", "*.example.invalid", "bad"]
+    assert httpx._extract_sans({}) == []
+    assert httpx._extract_sans({"san": "solo.example.invalid"}) == ["solo.example.invalid"]
+
+
+def test_san_evidence_recorded(scope, monkeypatch, tmp_path):
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", _fake_httpx_line(tmp_path, _SAN_LINE))
+    findings = httpx.run("https://example.invalid", scope)
+    http = [f for f in findings if f.evidence.get("type") == "http"][0]
+    assert http.evidence["tls"]["san"] == [
+        "example.invalid", "mail.example.invalid", "api.example.invalid",
+        "other-domain.invalid", "*.example.invalid",
+    ]
+    assert http.evidence["favicon_hash"] == "116323821"
+
+
+def test_san_findings_scope_gated(scope, monkeypatch, tmp_path):
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", _fake_httpx_line(tmp_path, _SAN_LINE))
+    findings = httpx.run("https://example.invalid", scope)
+    sans = [f for f in findings if f.evidence.get("type") == "cert-san"]
+
+    by_host = {f.evidence["san"]: f for f in sans}
+    # own host is skipped; the other four are reported.
+    assert set(by_host) == {
+        "mail.example.invalid", "api.example.invalid",
+        "other-domain.invalid", "*.example.invalid",
+    }
+
+    # in-scope subdomains -> candidate hosts, explicitly not yet scanned.
+    for h in ("mail.example.invalid", "api.example.invalid"):
+        f = by_host[h]
+        assert f.evidence["in_scope"] is True
+        assert f.evidence["scanned"] is False
+        assert "in scope" in f.title.lower()
+
+    # out-of-scope SAN -> observed, honestly NOT scanned.
+    oos = by_host["other-domain.invalid"]
+    assert oos.evidence["in_scope"] is False
+    assert oos.evidence["scanned"] is False
+    assert "not scanned" in oos.title.lower()
+    assert "did NOT probe" in oos.description
+
+    # wildcard -> observed, not enumerable.
+    wc = by_host["*.example.invalid"]
+    assert wc.evidence["wildcard"] is True
+    assert wc.evidence["scanned"] is False
+
+
+def test_favicon_fingerprint_match(scope, monkeypatch, tmp_path):
+    """With a signature injected, the favicon hash yields a candidate hint."""
+    sig = tmp_path / "favsigs.json"
+    sig.write_text(_json.dumps({
+        "116323821": {"name": "AcmePanel", "note": "default admin icon.",
+                      "source": "test-fixture"},
+    }), encoding="utf-8")
+    monkeypatch.setenv("DRAG0N_FAVICON_SIGS", str(sig))
+    _favicon._load_map.cache_clear()
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", _fake_httpx_line(tmp_path, _SAN_LINE))
+    try:
+        findings = httpx.run("https://example.invalid", scope)
+        fp = [f for f in findings if f.evidence.get("type") == "favicon-fp"]
+        assert len(fp) == 1
+        assert fp[0].evidence["name"] == "AcmePanel"
+        assert fp[0].status == "candidate"
+        assert "corroborate" in fp[0].description.lower()
+    finally:
+        _favicon._load_map.cache_clear()
+
+
+def test_favicon_no_match_is_abstain(scope, monkeypatch, tmp_path):
+    """No signature match -> hash recorded, but no fingerprint finding invented."""
+    monkeypatch.delenv("DRAG0N_FAVICON_SIGS", raising=False)
+    _favicon._load_map.cache_clear()
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", _fake_httpx_line(tmp_path, _SAN_LINE))
+    try:
+        findings = httpx.run("https://example.invalid", scope)
+        assert [f for f in findings if f.evidence.get("type") == "favicon-fp"] == []
+        http = [f for f in findings if f.evidence.get("type") == "http"][0]
+        assert http.evidence["favicon_hash"] == "116323821"  # still recorded
+    finally:
+        _favicon._load_map.cache_clear()
