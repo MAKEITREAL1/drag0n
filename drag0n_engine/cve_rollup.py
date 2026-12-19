@@ -18,9 +18,15 @@ and, when a group is large enough, replaces them with ONE rollup finding:
   * it records the host(s) that disclosed the version, and the ids it replaced
     (``rolled_ids``), so the rollup is auditable back to its sources.
 
-It is a presentation layer over grype's output — it invents no severity and
+The same collapse applies to **dependency CVEs** (``type == "container"`` from
+trivy/grype on a source tree or image): there the fix unit is the package, so the
+rows group by (package, installed_version) and roll up to one "upgrade <package>
+to <fixed>: clears N CVEs" finding. CVE ids are de-duped within the group, so a
+package reported by BOTH trivy and grype is not double-counted.
+
+It is a presentation layer over trivy/grype output — it invents no severity and
 changes no status (everything stays ``candidate``). Groups below the threshold,
-validated findings, and every non-version-CVE finding pass through untouched.
+validated findings, and every non-rolled finding pass through untouched.
 """
 
 from __future__ import annotations
@@ -45,6 +51,32 @@ def _is_candidate_cve(f: Finding) -> bool:
     return (ev.get("type") == "version-cve"
             and f.status == "candidate"
             and bool(ev.get("product")) and bool(ev.get("version")))
+
+
+def _is_dep_cve(f: Finding) -> bool:
+    """A dependency/package CVE from trivy or grype (type 'container'): one row
+    per CVE per package, which for a real repo/image floods into hundreds. The
+    fix unit is the package upgrade, so these roll up by (package, version)."""
+    ev = f.evidence or {}
+    return (ev.get("type") == "container"
+            and f.status == "candidate"
+            and bool(ev.get("package")) and bool(ev.get("installed_version"))
+            and bool(ev.get("cve")))
+
+
+def _sort_cve_records(cves: list) -> None:
+    """Worst-first, in place: severity, then KEV, then EPSS."""
+    cves.sort(key=lambda c: (_rank(c["severity"]), 1 if c.get("kev") else 0,
+                             c.get("epss") or 0.0), reverse=True)
+
+
+def _sev_breakdown(cves: list) -> str:
+    by_sev: dict = {}
+    for c in cves:
+        by_sev[c["severity"]] = by_sev.get(c["severity"], 0) + 1
+    order = [s for s in ("critical", "high", "medium", "low", "informational")
+             if by_sev.get(s)]
+    return ", ".join(f"{by_sev[s]} {s}" for s in order)
 
 
 def _validated_map(findings: list) -> dict:
@@ -161,6 +193,99 @@ def _make_rollup(group: list, findings: list, validated: set) -> Finding:
     )
 
 
+def _dep_summary(cves: list, package: str, installed: str, fixed_list: list) -> str:
+    breakdown = _sev_breakdown(cves)
+    kev = [c["id"] for c in cves if c.get("kev")]
+    hi = [c for c in cves if (c.get("epss") or 0) >= 0.5]
+    parts = [
+        f"drag0n grouped {len(cves)} known CVE(s) that trivy/grype report for the "
+        f"dependency {package} {installed}: {breakdown}."
+    ]
+    if kev:
+        lead = ", ".join(kev[:8])
+        more = "" if len(kev) <= 8 else f" (+{len(kev) - 8} more)"
+        parts.append(f"{len(kev)} on CISA KEV (actively exploited): {lead}{more}.")
+    if hi:
+        parts.append(f"{len(hi)} with EPSS \u2265 0.50 (high exploitation probability).")
+    if fixed_list:
+        parts.append(f"Fixed in: {', '.join(fixed_list[:6])}"
+                     + ("" if len(fixed_list) <= 6 else f" (+{len(fixed_list) - 6} more)")
+                     + ".")
+    parts.append("This is ONE vulnerable dependency expanded to its CVE list — "
+                 "upgrading the package clears them together.")
+    return " ".join(parts)
+
+
+def _make_dep_rollup(group: list) -> Finding:
+    ev0 = group[0].evidence or {}
+    package = ev0.get("package")
+    installed = ev0.get("installed_version")
+    # Dedupe CVE ids across tools (trivy + grype can both report the same CVE for
+    # the same package), keeping the worst/first record for each id.
+    seen: set = set()
+    cves: list = []
+    fixed_set: list = []
+    sources: set = set()
+    for f in group:
+        ev = f.evidence or {}
+        cid = ev.get("cve")
+        src = (f.source_tool or "").strip()
+        if src:
+            sources.add(src)
+        fx = ev.get("fixed_version")
+        if fx and fx not in fixed_set:
+            fixed_set.append(fx)
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        cves.append({
+            "id": cid,
+            "severity": f.severity,
+            "kev": bool(ev.get("kev")),
+            "epss": ev.get("epss"),
+            "cvss": ev.get("cvss"),
+            "fixed": fx,
+        })
+    _sort_cve_records(cves)
+    top_sev = max((c["severity"] for c in cves), key=_rank, default="informational")
+    any_kev = any(c["kev"] for c in cves)
+    max_epss = max((c.get("epss") or 0.0 for c in cves), default=0.0) or None
+    conf = max([float(f.confidence or 0.0) for f in group] + [0.6])
+
+    evidence = {
+        "type": "dep-cve-rollup",
+        "package": package,
+        "installed_version": installed,
+        "fixed_versions": fixed_set,
+        "sources": sorted(sources),
+        "location": ev0.get("location") or ev0.get("file"),
+        "count": len(cves),
+        "kev": any_kev,
+        "epss": max_epss,
+        "kev_cves": [c["id"] for c in cves if c["kev"]],
+        "high_epss_cves": [c["id"] for c in cves if (c.get("epss") or 0) >= 0.5],
+        "cves": cves,
+        "rolled_ids": [f.id for f in group],
+    }
+    fixed_hint = (f" to {fixed_set[0]}" if len(fixed_set) == 1
+                  else " to a patched release (see per-CVE fixes)")
+    rem = (f"Upgrade {package} (currently {installed}){fixed_hint} — one upgrade "
+           f"clears these {len(cves)} known CVE(s)"
+           + (f", including {len(evidence['kev_cves'])} on CISA KEV" if any_kev else "")
+           + ".")
+    return Finding(
+        title=f"{package} {installed} — {len(cves)} known CVEs (dependency)",
+        target=group[0].target,
+        source_tool="cve-rollup",
+        evidence=evidence,
+        severity=top_sev,
+        confidence=conf,
+        status="candidate",
+        description=_dep_summary(cves, package, installed, fixed_set),
+        remediation=rem,
+    )
+
+
 def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
     """Return findings with large version-CVE groups collapsed into rollups.
 
@@ -169,19 +294,35 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
     list. Everything else — smaller groups, validated findings, non-version-CVE
     findings — is returned unchanged and in place. Never mutates inputs.
     """
-    groups: dict = {}
+    # version-CVE groups (web: product+version disclosed by a host)
+    ver_groups: dict = {}
+    # dependency-CVE groups (code/image: package+version from trivy/grype)
+    dep_groups: dict = {}
     for f in findings:
         if _is_candidate_cve(f):
             ev = f.evidence or {}
-            groups.setdefault((ev.get("product"), ev.get("version")), []).append(f)
+            ver_groups.setdefault((ev.get("product"), ev.get("version")), []).append(f)
+        elif _is_dep_cve(f):
+            ev = f.evidence or {}
+            dep_groups.setdefault((ev.get("package"), ev.get("installed_version")), []).append(f)
 
-    collapse = {k: v for k, v in groups.items() if len(v) >= group_min}
-    if not collapse:
+    ver_collapse = {k: v for k, v in ver_groups.items() if len(v) >= group_min}
+    # Gate dep rollup on UNIQUE CVE count, not raw finding count: trivy and grype
+    # can both report the same CVE for the same package (deduped later in verify),
+    # so a 2-CVE package double-reported must not roll up as if it were 4.
+    def _uniq_cves(group: list) -> set:
+        return {(f.evidence or {}).get("cve") for f in group} - {None}
+    dep_collapse = {k: v for k, v in dep_groups.items()
+                    if len(_uniq_cves(v)) >= group_min}
+    if not ver_collapse and not dep_collapse:
         return list(findings)
 
     validated = _validated_map(findings)
-    rolled_ids = {f.id for g in collapse.values() for f in g}
+    rolled_ids = {f.id for g in ver_collapse.values() for f in g}
+    rolled_ids |= {f.id for g in dep_collapse.values() for f in g}
     out = [f for f in findings if f.id not in rolled_ids]
-    for key, group in collapse.items():
+    for key, group in ver_collapse.items():
         out.append(_make_rollup(group, findings, validated.get(key, set())))
+    for group in dep_collapse.values():
+        out.append(_make_dep_rollup(group))
     return out

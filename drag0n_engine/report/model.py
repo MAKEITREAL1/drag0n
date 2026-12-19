@@ -474,7 +474,7 @@ def _model_from_findings(run_id: str, findings: list, *, engagement: str,
             evidence_type=(ev.get("type") or ""),
             kev=_kev(ev),
             epss=_epss(ev),
-            rollup_cves=list(ev.get("cves") or []) if ev.get("type") == "version-cve-rollup" else [],
+            rollup_cves=list(ev.get("cves") or []) if ev.get("type") in ("version-cve-rollup", "dep-cve-rollup") else [],
         ))
 
     return ReportModel(

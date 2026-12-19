@@ -193,3 +193,123 @@ def test_trivy_invalid_json_raises(scope, monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         trivy.run("image:alpine:3.10", scope, mode="image",
                   artifacts_dir=str(tmp_path / "artifacts"))
+
+
+# --- fs mode: dependency CVEs + committed secrets + misconfig ---------------
+
+_TRIVY_FS_JSON = {
+    "SchemaVersion": 2,
+    "ArtifactName": "/tmp/juice-shop",
+    "Results": [
+        {   # dependency CVE (SCA) — the gap fs closes for source repos
+            "Target": "package-lock.json",
+            "Class": "lang-pkgs",
+            "Type": "npm",
+            "Vulnerabilities": [{
+                "VulnerabilityID": "CVE-2021-23337",
+                "PkgName": "lodash",
+                "InstalledVersion": "4.17.20",
+                "FixedVersion": "4.17.21",
+                "Severity": "HIGH",
+                "Title": "lodash command injection",
+                "CweIDs": ["CWE-77"],
+            }],
+        },
+        {   # committed secret
+            "Target": "config/secrets.js",
+            "Class": "secret",
+            "Secrets": [{
+                "RuleID": "aws-access-key-id",
+                "Category": "AWS",
+                "Severity": "CRITICAL",
+                "Title": "AWS Access Key ID",
+                "StartLine": 12,
+                "EndLine": 12,
+                "Match": "const k = 'AKIAIOSFODNN7EXAMPLE'",
+                "Code": {"Lines": [{"Number": 12, "Content": "AKIAIOSFODNN7EXAMPLE"}]},
+            }],
+        },
+        {   # misconfig
+            "Target": "Dockerfile",
+            "Class": "config",
+            "Type": "dockerfile",
+            "Misconfigurations": [{
+                "ID": "DS002", "Message": "root user", "Severity": "HIGH",
+                "PrimaryLineNumber": 5,
+            }],
+        },
+    ],
+}
+
+_SECRET_VALUE = "AKIAIOSFODNN7EXAMPLE"
+
+
+def _fake_trivy_with_db(tmp_path, payload):
+    """A fake trivy whose `version` reports a cached DB, so fs runs the vuln
+    scanner; any other subcommand echoes the payload."""
+    body = (
+        'if [ "$1" = "version" ]; then '
+        "echo '{\"VulnerabilityDB\":{\"Version\":2}}'; "
+        f"else echo '{json.dumps(payload)}'; fi"
+    )
+    return make_fake_binary(tmp_path, "trivy", body)
+
+
+def test_trivy_fs_parses_deps_secrets_and_misconfig(scope, monkeypatch, tmp_path):
+    monkeypatch.setenv("DRAG0N_TRIVY_BIN", _fake_trivy_with_db(tmp_path, _TRIVY_FS_JSON))
+    findings = trivy.run(str(tmp_path), scope, mode="fs",
+                         artifacts_dir=str(tmp_path / "artifacts"))
+    types = sorted(f.evidence["type"] for f in findings)
+    assert types == ["config", "container", "secret"]   # all three scanners parsed
+    dep = [f for f in findings if f.evidence["type"] == "container"][0]
+    assert dep.evidence["cve"] == "CVE-2021-23337" and dep.evidence["package"] == "lodash"
+
+
+def test_trivy_fs_secret_value_is_never_stored(scope, monkeypatch, tmp_path):
+    # A security report must not reproduce the credential it found: the finding
+    # carries rule/file/line, never the secret itself.
+    monkeypatch.setenv("DRAG0N_TRIVY_BIN", _fake_trivy_with_db(tmp_path, _TRIVY_FS_JSON))
+    findings = trivy.run(str(tmp_path), scope, mode="fs",
+                         artifacts_dir=str(tmp_path / "artifacts"))
+    secret = [f for f in findings if f.evidence["type"] == "secret"][0]
+    assert secret.severity == "critical"
+    assert secret.evidence["rule"] == "aws-access-key-id"
+    assert secret.evidence["line"] == 12
+    assert secret.evidence["redacted"] is True
+    blob = json.dumps(secret.evidence) + (secret.description or "") + secret.title
+    assert _SECRET_VALUE not in blob          # the secret value never leaks into the finding
+
+
+def test_trivy_fs_degrades_when_db_missing_and_discloses(scope, monkeypatch, tmp_path):
+    # Offline + no cached DB: vuln (SCA) can't run, but secret+misconfig still do,
+    # and the skipped dependency-CVE coverage is disclosed as a finding (never silent).
+    degraded_payload = {
+        "SchemaVersion": 2,
+        "Results": [
+            {"Target": "Dockerfile", "Class": "config", "Type": "dockerfile",
+             "Misconfigurations": [{"ID": "DS002", "Message": "root",
+                                    "Severity": "HIGH", "PrimaryLineNumber": 5}]},
+        ],
+    }
+    # Force the degrade conditions: offline, and no cached vuln DB.
+    monkeypatch.setenv("DRAG0N_OFFLINE", "1")
+    monkeypatch.setattr(trivy, "db_present", lambda: False)
+    monkeypatch.setenv("DRAG0N_TRIVY_BIN", _fake_trivy(tmp_path, degraded_payload))
+    findings = trivy.run(str(tmp_path), scope, mode="fs",
+                         artifacts_dir=str(tmp_path / "artifacts"))
+    cov = [f for f in findings if f.evidence.get("type") == "coverage"]
+    assert len(cov) == 1
+    assert cov[0].evidence["scanner"] == "vuln"
+    assert "NOT covered" in cov[0].description or "not scanned" in cov[0].description
+
+
+def test_dispatch_routes_source_tree_to_trivy_fs(scope, monkeypatch, tmp_path):
+    from drag0n_engine.orchestrator import supervisor
+    seen = {}
+    monkeypatch.setattr(trivy, "run",
+                        lambda target, sc, *, mode=None, **kw: seen.setdefault("mode", mode) or [])
+    supervisor._dispatch("trivy", str(tmp_path), scope)
+    assert seen["mode"] == "fs"                 # a source tree → fs, not config
+    seen.clear()
+    supervisor._dispatch("trivy", "image:alpine:3.10", scope)
+    assert seen["mode"] == "image"

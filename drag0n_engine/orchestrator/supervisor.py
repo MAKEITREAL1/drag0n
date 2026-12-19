@@ -7,7 +7,7 @@ tools finish and before findings are stored or reported.
 
 Target routing:
   * ``image:``      -> container image tools (trivy + grype, + syft with --sbom)
-  * a filesystem path -> code tools (semgrep + trivy config)
+  * a filesystem path -> code tools (semgrep + trivy fs: deps + secrets + misconfig)
   * a URL / host / IP            -> web tools (portscan, httpx, banner, nuclei)
 """
 
@@ -84,8 +84,10 @@ def _dispatch(tool: str, target: str, scope: Scope, **opts) -> list[Finding]:
         return vulnhuntr.run(target, scope, **opts)
     if tool == "trivy":
         from ..adapters import trivy
-        # trivy runs in "image" mode for image targets, "config" mode for code.
-        mode = "image" if target.startswith("image:") else "config"
+        # trivy runs in "image" mode for image targets; for a source tree it runs
+        # "fs" mode (dependency CVEs + committed secrets + IaC/Dockerfile misconfig),
+        # which supersedes the old misconfig-only "config" mode.
+        mode = "image" if target.startswith("image:") else "fs"
         return trivy.run(target, scope, mode=mode, **opts)
     if tool == "grype":
         from ..adapters import grype

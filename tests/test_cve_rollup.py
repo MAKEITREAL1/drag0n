@@ -131,3 +131,90 @@ def test_report_renders_rollup_with_nested_list_en_and_ar():
     assert "ثغرات CVE المعروفة لهذا الإصدار" in ar
     html = html_mod.render_html(model, "en")
     assert "Known CVEs for this version" in html and "CVE-2025-24813" in html
+
+
+# --- dependency-CVE rollup (trivy/grype, type "container") ------------------
+
+def _dep(cve, package, installed, *, source="trivy", severity="high",
+         kev=False, epss=None, fixed=None, target="/repo"):
+    return Finding(
+        title=f"{cve} in {package}", target=target, source_tool=source,
+        evidence={"type": "container", "cve": cve, "package": package,
+                  "installed_version": installed, "fixed_version": fixed,
+                  "kev": kev or None, "epss": epss},
+        severity=severity, confidence=0.6, status="candidate",
+        description="dependency CVE", remediation=f"upgrade {package}")
+
+
+def _dep_rollups(findings):
+    return [f for f in findings if (f.evidence or {}).get("type") == "dep-cve-rollup"]
+
+
+def test_dep_cves_collapse_per_package():
+    findings = [
+        _dep("CVE-2021-23337", "lodash", "4.17.20", severity="critical", kev=True,
+             epss=0.8, fixed="4.17.21"),
+        _dep("CVE-2020-8203", "lodash", "4.17.20", severity="high", fixed="4.17.21"),
+        _dep("CVE-2019-10744", "lodash", "4.17.20", severity="high", fixed="4.17.21"),
+    ]
+    out = cve_rollup.rollup(findings)
+    assert not [f for f in out if (f.evidence or {}).get("type") == "container"]
+    rl = _dep_rollups(out)
+    assert len(rl) == 1
+    ev = rl[0].evidence
+    assert ev["package"] == "lodash" and ev["installed_version"] == "4.17.20"
+    assert ev["count"] == 3 and ev["kev"] is True
+    assert ev["cves"][0]["id"] == "CVE-2021-23337"   # worst-first (critical+KEV)
+    assert "lodash" in rl[0].remediation and "4.17.21" in rl[0].remediation
+    assert rl[0].severity == "critical"
+
+
+def test_dep_rollup_dedupes_same_cve_across_tools():
+    # 3 unique CVEs (so it rolls up), one of them reported by BOTH trivy and grype
+    # -> that CVE appears once in the rollup, and both tools are recorded as sources.
+    findings = [
+        _dep("CVE-2021-23337", "lodash", "4.17.20", source="trivy", fixed="4.17.21"),
+        _dep("CVE-2021-23337", "lodash", "4.17.20", source="grype", fixed="4.17.21"),
+        _dep("CVE-2020-8203", "lodash", "4.17.20", source="trivy", fixed="4.17.21"),
+        _dep("CVE-2019-10744", "lodash", "4.17.20", source="trivy", fixed="4.17.21"),
+    ]
+    out = cve_rollup.rollup(findings)
+    rl = _dep_rollups(out)
+    assert len(rl) == 1
+    ids = [c["id"] for c in rl[0].evidence["cves"]]
+    assert ids.count("CVE-2021-23337") == 1          # de-duped across tools
+    assert rl[0].evidence["count"] == 3              # 3 unique CVEs
+    assert sorted(rl[0].evidence["sources"]) == ["grype", "trivy"]
+
+
+def test_small_dep_group_left_untouched():
+    findings = [_dep("CVE-1", "leftpad", "1.0.0"), _dep("CVE-2", "leftpad", "1.0.0")]
+    out = cve_rollup.rollup(findings)                # 2 < GROUP_MIN(3)
+    assert not _dep_rollups(out)
+    assert len([f for f in out if (f.evidence or {}).get("type") == "container"]) == 2
+
+
+def test_version_and_dep_rollups_coexist():
+    findings = _tomcat_group(5) + [
+        _dep("CVE-2021-23337", "lodash", "4.17.20", fixed="4.17.21"),
+        _dep("CVE-2020-8203", "lodash", "4.17.20", fixed="4.17.21"),
+        _dep("CVE-2019-10744", "lodash", "4.17.20", fixed="4.17.21"),
+    ]
+    out = cve_rollup.rollup(findings)
+    assert len(_rollups(out)) == 1          # version rollup
+    assert len(_dep_rollups(out)) == 1      # dependency rollup
+
+
+def test_dep_rollup_not_eager_on_cross_tool_dupes():
+    # 2 UNIQUE CVEs, each reported by BOTH trivy and grype (4 raw findings).
+    # Must NOT roll up (2 unique < GROUP_MIN) — the dupes are merged later in
+    # verify.dedupe(), not inflated into a rollup here.
+    findings = [
+        _dep("CVE-1", "pkg", "1.0", source="trivy"),
+        _dep("CVE-1", "pkg", "1.0", source="grype"),
+        _dep("CVE-2", "pkg", "1.0", source="trivy"),
+        _dep("CVE-2", "pkg", "1.0", source="grype"),
+    ]
+    out = cve_rollup.rollup(findings)
+    assert not _dep_rollups(out)
+    assert len([f for f in out if (f.evidence or {}).get("type") == "container"]) == 4

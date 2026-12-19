@@ -8,6 +8,16 @@ Modes:
   * ``image``   -> ``trivy image --format json``  (one Finding per vuln)
   * ``config``  -> ``trivy config --format json <path>`` (one Finding per
                    misconfiguration)
+  * ``fs``      -> ``trivy fs --scanners vuln,secret,misconfig <path>`` for a
+                   source tree: dependency CVEs (vuln), committed secrets
+                   (secret), and IaC/Dockerfile misconfig. If the vuln DB is not
+                   cached offline, the vuln scanner is dropped, secret+misconfig
+                   still run, and an informational finding discloses that
+                   dependency-CVE coverage was skipped (never a silent clean).
+
+Secret findings deliberately do NOT store the secret value — only its rule,
+file and line. A security report must never reproduce the credential it found;
+the raw value stays only in the 0600 run artifact for the operator to confirm.
 
 trivy downloads its vulnerability database on first run (network beyond the
 target). With ``DRAG0N_OFFLINE=1`` automatic DB updates are disabled
@@ -192,18 +202,66 @@ def _misconfig_to_finding(m: dict, target: str, raw_report_path: str) -> Optiona
     )
 
 
+def _secret_to_finding(s: dict, target: str, file_path: str,
+                       raw_report_path: str) -> Optional[Finding]:
+    """A committed-secret finding. The secret VALUE (Match/Code) is never stored
+    — only the rule, category, file and line — so the report cannot itself leak
+    the credential. The raw value remains only in the 0600 run artifact."""
+    rid = s.get("RuleID") or s.get("Category") or ""
+    if not rid:
+        return None
+    severity = _SEV.get((s.get("Severity") or "HIGH").upper(), "high")
+    line = s.get("StartLine")
+    title = s.get("Title") or s.get("Category") or rid
+    return Finding(
+        title=f"Exposed secret: {title}"[:120],
+        target=target,
+        source_tool="trivy",
+        evidence={
+            "type": "secret",
+            "rule": rid,
+            "category": s.get("Category"),
+            "file": file_path,
+            "line": line,
+            "severity_raw": s.get("Severity"),
+            "redacted": True,  # secret value intentionally omitted from the finding
+            "sources": [{"tool": "trivy", "severity": severity}],
+            "raw_report_path": raw_report_path,
+        },
+        severity=severity,
+        confidence=0.9,
+        status="candidate",
+        description=(
+            f"trivy detected a likely committed secret ({title}) at "
+            f"{file_path}:{line}. The value is redacted from this report; confirm "
+            f"it in the 0600 run artifact, then treat it as compromised."
+        ),
+        remediation=(
+            "Rotate/revoke the exposed credential now, remove it from the code and "
+            "from version-control history, and load it from a secret manager or "
+            "environment variable instead of committing it."
+        ),
+    )
+
+
 def _parse_trivy_json(data: dict, target: str, raw_report_path: str) -> list[Finding]:
     findings: list[Finding] = []
     for res in data.get("Results") or []:
         res_class = (res.get("Class") or "").lower()
+        res_target = res.get("Target") or ""
         for v in res.get("Vulnerabilities") or []:
             f = _vuln_to_finding(v, target, raw_report_path)
             if f:
                 f.evidence["class"] = res_class or f.evidence.get("class")
                 findings.append(f)
         for m in res.get("Misconfigurations") or []:
-            m["target"] = res.get("Target") or ""
+            m["target"] = res_target
             f = _misconfig_to_finding(m, target, raw_report_path)
+            if f:
+                f.evidence["class"] = res_class or f.evidence.get("class")
+                findings.append(f)
+        for s in res.get("Secrets") or []:
+            f = _secret_to_finding(s, target, res_target or target, raw_report_path)
             if f:
                 f.evidence["class"] = res_class or f.evidence.get("class")
                 findings.append(f)
@@ -227,7 +285,7 @@ def run(
     if not ok:
         raise ScopeError(f"trivy refused '{target}': {reason}")
 
-    if mode not in ("image", "config"):
+    if mode not in ("image", "config", "fs"):
         raise ValueError(f"unknown trivy mode: {mode}")
 
     artifacts_dir = artifacts_dir or "drag0n_run_artifacts"
@@ -236,14 +294,18 @@ def run(
     json_path = str(Path(artifacts_dir) / f"trivy_{mode}_{safe}.json")
 
     offline = os.getenv("DRAG0N_OFFLINE", "0") in ("1", "true", "True")
-    if offline and not db_present():
-        raise RuntimeError(
-            "trivy vulnerability database is not cached and DRAG0N_OFFLINE=1 "
-            "(automatic DB updates disabled). Run without DRAG0N_OFFLINE once to "
-            "populate the DB, or point TRIVY_CACHE_DIR at a populated DB."
-        )
+    db_missing = offline and not db_present()
+    vuln_skipped = False  # set when fs runs without the vuln DB (disclosed below)
 
     if mode == "image":
+        # image mode is vuln-only: no DB offline = the scan can't happen. Fail
+        # loud rather than report a scan that didn't run as "0 findings".
+        if db_missing:
+            raise RuntimeError(
+                "trivy vulnerability database is not cached and DRAG0N_OFFLINE=1 "
+                "(automatic DB updates disabled). Run without DRAG0N_OFFLINE once "
+                "to populate the DB, or point TRIVY_CACHE_DIR at a populated DB."
+            )
         image_ref = target[len("image:"):] if target.startswith("image:") else target
         cmd = [_binary(), "image", "--format", "json", "--quiet", image_ref]
         # Never phone home for a trivy-version check (pure telemetry).
@@ -253,12 +315,27 @@ def run(
             # cached DB looks stale (db_present() above fails loud if none), and
             # no external API calls during the scan. db_present() gates the DB.
             cmd += ["--skip-db-update", "--skip-java-db-update", "--offline-scan"]
-    else:
+    elif mode == "config":
         cmd = [_binary(), "config", "--format", "json", "--quiet", target]
         cmd += ["--skip-version-check"]
         if offline:
             # Offline: do not download the misconfiguration checks bundle.
             cmd += ["--skip-check-update"]
+    else:  # fs — source tree: deps (vuln) + secrets + misconfig
+        # secret and misconfig need no vuln DB; vuln does. If the DB is missing
+        # offline, drop vuln and keep the other two rather than failing the whole
+        # scan — then disclose the skipped dependency-CVE coverage as a finding.
+        scanners = ["secret", "misconfig"]
+        if db_missing:
+            vuln_skipped = True
+        else:
+            scanners.insert(0, "vuln")
+        cmd = [_binary(), "fs", "--format", "json", "--quiet",
+               "--scanners", ",".join(scanners), target]
+        cmd += ["--skip-version-check"]
+        if offline:
+            cmd += ["--skip-db-update", "--skip-java-db-update",
+                    "--offline-scan", "--skip-check-update"]
     if extra_args:
         cmd += extra_args
 
@@ -287,4 +364,34 @@ def run(
         ) from exc
 
     findings = _parse_trivy_json(data, target, json_path)
+
+    if vuln_skipped:
+        # Honest coverage: say plainly that dependency-CVE scanning did NOT run,
+        # so no dependency findings ≠ clean dependencies this run.
+        findings.append(Finding(
+            title="Dependency-CVE scan skipped (trivy DB not cached)",
+            target=target,
+            source_tool="trivy",
+            evidence={
+                "type": "coverage",
+                "scanner": "vuln",
+                "reason": "trivy vulnerability DB not cached while DRAG0N_OFFLINE=1",
+                "ran": "secret, misconfig",
+            },
+            severity="informational",
+            confidence=0.9,
+            status="candidate",
+            description=(
+                "trivy's dependency-vulnerability (SCA) scan did not run because "
+                "its database is not cached and DRAG0N_OFFLINE=1. Secret and "
+                "misconfiguration scanning DID run. Known-vulnerable dependencies "
+                "are NOT covered by this run — absence of dependency findings here "
+                "means not scanned, not clean."
+            ),
+            remediation=(
+                "Populate the trivy DB (run once without DRAG0N_OFFLINE, or set "
+                "TRIVY_CACHE_DIR to a populated cache) and re-run to cover "
+                "dependency CVEs."
+            ),
+        ))
     return findings

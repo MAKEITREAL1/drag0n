@@ -881,9 +881,10 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
             _before = len(findings)
             findings = _rollup(findings)
             if len(findings) != _before:
-                console.print(f"[green]cve-rollup:[/] collapsed version-CVE "
-                              f"candidates into {sum(1 for f in findings if (f.evidence or {}).get('type') == 'version-cve-rollup')} "
-                              f"rollup finding(s)")
+                _nver = sum(1 for f in findings if (f.evidence or {}).get('type') == 'version-cve-rollup')
+                _ndep = sum(1 for f in findings if (f.evidence or {}).get('type') == 'dep-cve-rollup')
+                console.print(f"[green]cve-rollup:[/] collapsed CVE candidates into "
+                              f"{_nver} version + {_ndep} dependency rollup finding(s)")
         except Exception as exc:
             console.print(f"[dim]cve-rollup: skipped ({exc})[/]")
 
