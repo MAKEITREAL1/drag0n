@@ -80,6 +80,16 @@ def _is_misconfig(f: Finding) -> bool:
             and bool(ev.get("rule")))
 
 
+def _is_secret(f: Finding) -> bool:
+    """A committed-secret finding (type 'secret') from trivy. The same secret
+    type can appear on several adjacent lines of ONE file, so these group by
+    (rule, file) — each file is a separate thing to rotate."""
+    ev = f.evidence or {}
+    return (ev.get("type") == "secret"
+            and f.status == "candidate"
+            and bool(ev.get("rule")) and bool(ev.get("file")))
+
+
 def _sort_cve_records(cves: list) -> None:
     """Worst-first, in place: severity, then KEV, then EPSS."""
     cves.sort(key=lambda c: (_rank(c["severity"]), 1 if c.get("kev") else 0,
@@ -346,6 +356,48 @@ def _make_misconfig_rollup(group: list) -> Finding:
     )
 
 
+def _make_secret_rollup(group: list) -> Finding:
+    ev0 = group[0].evidence or {}
+    rule = ev0.get("rule")
+    file = ev0.get("file")
+    lines = sorted({(f.evidence or {}).get("line") for f in group
+                    if (f.evidence or {}).get("line") is not None})
+    top_sev = max((f.severity for f in group), key=_rank, default="high")
+    conf = max([float(f.confidence or 0.0) for f in group] + [0.6])
+    example = any((f.evidence or {}).get("example_path") for f in group)
+    base_title = group[0].title or f"Exposed secret: {rule}"
+    # keep the "Exposed secret: <kind>" prefix, note the count
+    evidence = {
+        "type": "secret-rollup",
+        "rule": rule,
+        "file": file,
+        "count": len(group),
+        "lines": lines,
+        "redacted": True,  # values never stored — see _secret_to_finding
+        "example_path": example,
+        "rolled_ids": [f.id for f in group],
+    }
+    line_str = ", ".join(str(x) for x in lines) if lines else "multiple lines"
+    desc = (f"trivy detected {len(group)} likely committed secret(s) of type "
+            f"'{rule}' in {file} (lines {line_str}). Values are redacted; confirm "
+            f"in the 0600 run artifact, then rotate each.")
+    if example:
+        desc += (" NOTE: this path looks like test/example/fixture content, so the "
+                 "values may be non-production placeholders — verify before treating "
+                 "them as live leaks.")
+    return Finding(
+        title=f"{base_title} — {len(group)} in one file",
+        target=group[0].target,
+        source_tool="trivy",
+        evidence=evidence,
+        severity=top_sev,
+        confidence=conf,
+        status="candidate",
+        description=desc,
+        remediation=group[0].remediation,
+    )
+
+
 def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
     """Return findings with large version-CVE groups collapsed into rollups.
 
@@ -360,6 +412,8 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
     dep_groups: dict = {}
     # misconfig groups (code/image: one IaC/Dockerfile/k8s rule firing many times)
     cfg_groups: dict = {}
+    # secret groups (code: same secret type on several lines of ONE file)
+    sec_groups: dict = {}
     for f in findings:
         if _is_candidate_cve(f):
             ev = f.evidence or {}
@@ -372,6 +426,9 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
         elif _is_misconfig(f):
             ev = f.evidence or {}
             cfg_groups.setdefault(ev.get("rule"), []).append(f)
+        elif _is_secret(f):
+            ev = f.evidence or {}
+            sec_groups.setdefault((ev.get("rule"), ev.get("file")), []).append(f)
 
     ver_collapse = {k: v for k, v in ver_groups.items() if len(v) >= group_min}
     # Gate dep rollup on UNIQUE CVE count, not raw finding count: trivy and grype
@@ -387,13 +444,17 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
                 for f in group}
     cfg_collapse = {k: v for k, v in cfg_groups.items()
                     if len(_uniq_locs(v)) >= group_min}
-    if not ver_collapse and not dep_collapse and not cfg_collapse:
+    # Secrets group on unique lines within one file (same reason as misconfig).
+    sec_collapse = {k: v for k, v in sec_groups.items()
+                    if len({(f.evidence or {}).get("line") for f in v}) >= group_min}
+    if not ver_collapse and not dep_collapse and not cfg_collapse and not sec_collapse:
         return list(findings)
 
     validated = _validated_map(findings)
     rolled_ids = {f.id for g in ver_collapse.values() for f in g}
     rolled_ids |= {f.id for g in dep_collapse.values() for f in g}
     rolled_ids |= {f.id for g in cfg_collapse.values() for f in g}
+    rolled_ids |= {f.id for g in sec_collapse.values() for f in g}
     out = [f for f in findings if f.id not in rolled_ids]
     for key, group in ver_collapse.items():
         out.append(_make_rollup(group, findings, validated.get(key, set())))
@@ -401,4 +462,6 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
         out.append(_make_dep_rollup(group))
     for group in cfg_collapse.values():
         out.append(_make_misconfig_rollup(group))
+    for group in sec_collapse.values():
+        out.append(_make_secret_rollup(group))
     return out

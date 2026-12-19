@@ -884,9 +884,10 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
                 _nver = sum(1 for f in findings if (f.evidence or {}).get('type') == 'version-cve-rollup')
                 _ndep = sum(1 for f in findings if (f.evidence or {}).get('type') == 'dep-cve-rollup')
                 _ncfg = sum(1 for f in findings if (f.evidence or {}).get('type') == 'misconfig-rollup')
+                _nsec = sum(1 for f in findings if (f.evidence or {}).get('type') == 'secret-rollup')
                 console.print(f"[green]cve-rollup:[/] collapsed findings into "
                               f"{_nver} version + {_ndep} dependency + {_ncfg} misconfig "
-                              f"rollup finding(s)")
+                              f"+ {_nsec} secret rollup finding(s)")
         except Exception as exc:
             console.print(f"[dim]cve-rollup: skipped ({exc})[/]")
 

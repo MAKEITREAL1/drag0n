@@ -313,3 +313,35 @@ def test_dispatch_routes_source_tree_to_trivy_fs(scope, monkeypatch, tmp_path):
     seen.clear()
     supervisor._dispatch("trivy", "image:alpine:3.10", scope)
     assert seen["mode"] == "image"
+
+
+def test_trivy_secret_in_test_path_downweighted_not_hidden(scope, monkeypatch, tmp_path):
+    # A JWT in a .spec.ts test fixture: still reported (never hidden), still the same
+    # severity, but low confidence + flagged as likely test/example content.
+    payload = {"Results": [{
+        "Target": "frontend/src/app/app.guard.spec.ts", "Class": "secret",
+        "Secrets": [{"RuleID": "jwt-token", "Category": "JWT", "Severity": "MEDIUM",
+                     "Title": "JWT token", "StartLine": 46,
+                     "Match": "eyJ...SECRET...", "Code": {}}]}]}
+    monkeypatch.setenv("DRAG0N_TRIVY_BIN", _fake_trivy_with_db(tmp_path, payload))
+    findings = trivy.run(str(tmp_path), scope, mode="fs",
+                         artifacts_dir=str(tmp_path / "artifacts"))
+    sec = [f for f in findings if f.evidence["type"] == "secret"][0]
+    assert sec.severity == "medium"               # severity unchanged (impact if real)
+    assert sec.confidence == 0.35                  # confidence lowered (less sure it's real)
+    assert sec.evidence["example_path"] is True
+    assert "verify" in (sec.description or "").lower()
+    assert "eyJ...SECRET..." not in json.dumps(sec.evidence)   # value still never stored
+
+
+def test_trivy_secret_in_real_path_full_confidence(scope, monkeypatch, tmp_path):
+    payload = {"Results": [{
+        "Target": "lib/insecurity.ts", "Class": "secret",
+        "Secrets": [{"RuleID": "private-key", "Severity": "HIGH",
+                     "Title": "Asymmetric Private Key", "StartLine": 21,
+                     "Match": "-----BEGIN...", "Code": {}}]}]}
+    monkeypatch.setenv("DRAG0N_TRIVY_BIN", _fake_trivy_with_db(tmp_path, payload))
+    findings = trivy.run(str(tmp_path), scope, mode="fs",
+                         artifacts_dir=str(tmp_path / "artifacts"))
+    sec = [f for f in findings if f.evidence["type"] == "secret"][0]
+    assert sec.confidence == 0.9 and sec.evidence["example_path"] is False

@@ -271,3 +271,52 @@ def test_dep_grouping_is_case_insensitive():
     out = cve_rollup.rollup(findings)
     rl = _dep_rollups(out)
     assert len(rl) == 1 and rl[0].evidence["count"] == 3
+
+
+# --- secret grouping + test-path handling ----------------------------------
+
+def _secret(rule, file, line, *, severity="critical", target="/repo",
+            example=False, title=None):
+    return Finding(
+        title=title or f"Exposed secret: {rule}", target=target, source_tool="trivy",
+        evidence={"type": "secret", "rule": rule, "file": file, "line": line,
+                  "redacted": True, "example_path": example},
+        severity=severity, confidence=0.35 if example else 0.9, status="candidate",
+        description="secret", remediation="rotate it")
+
+
+def _secret_rollups(findings):
+    return [f for f in findings if (f.evidence or {}).get("type") == "secret-rollup"]
+
+
+def test_same_file_secrets_group():
+    # Stripe key on 3 adjacent lines of ONE file -> one finding, lines preserved.
+    findings = [_secret("stripe-secret-token", "app.py", 33),
+                _secret("stripe-secret-token", "app.py", 34),
+                _secret("stripe-secret-token", "app.py", 35)]
+    out = cve_rollup.rollup(findings)
+    assert not [f for f in out if (f.evidence or {}).get("type") == "secret"]
+    rl = _secret_rollups(out)
+    assert len(rl) == 1
+    ev = rl[0].evidence
+    assert ev["count"] == 3 and ev["lines"] == [33, 34, 35]
+    assert ev["file"] == "app.py" and ev["redacted"] is True
+    assert rl[0].severity == "critical"          # severity preserved
+
+
+def test_secrets_in_different_files_not_grouped():
+    findings = [_secret("jwt-token", "a.json", 1), _secret("jwt-token", "a.json", 2),
+                _secret("jwt-token", "b.json", 9)]   # b.json is separate
+    out = cve_rollup.rollup(findings)
+    # a.json has only 2 (< GROUP_MIN) so nothing groups; all 3 stay individual
+    assert not _secret_rollups(out)
+    assert len([f for f in out if (f.evidence or {}).get("type") == "secret"]) == 3
+
+
+def test_secret_rollup_carries_example_flag():
+    findings = [_secret("jwt-token", "x.spec.ts", i, severity="medium", example=True)
+                for i in (1, 2, 3)]
+    out = cve_rollup.rollup(findings)
+    rl = _secret_rollups(out)
+    assert len(rl) == 1 and rl[0].evidence["example_path"] is True
+    assert "test/example" in rl[0].description

@@ -35,11 +35,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Optional
+
+# Paths that strongly suggest a secret is a TEST/EXAMPLE placeholder rather than a
+# live leak (test fixtures, .example templates, sample/fixture dirs). We never hide
+# such a finding — we lower its CONFIDENCE (how sure we are it's a real leak) and
+# flag it, while keeping its severity (the impact IF it were real).
+_EXAMPLE_PATH_RE = re.compile(
+    r"(\.spec\.[jt]sx?|\.test\.[jt]sx?|/tests?/|/__tests__/|\.example(\.|$)"
+    r"|/fixtures?/|/examples?/|/samples?/|\.sample(\.|$))",
+    re.IGNORECASE,
+)
 
 from ..findings import Finding
 from ..scope import Scope, ScopeError
@@ -213,6 +224,15 @@ def _secret_to_finding(s: dict, target: str, file_path: str,
     severity = _SEV.get((s.get("Severity") or "HIGH").upper(), "high")
     line = s.get("StartLine")
     title = s.get("Title") or s.get("Category") or rid
+    example_path = bool(_EXAMPLE_PATH_RE.search(file_path or ""))
+    # Keep severity (impact if real); lower confidence (likelihood it's a real leak)
+    # for test/example paths, and say so — never hide it.
+    confidence = 0.35 if example_path else 0.9
+    note = ""
+    if example_path:
+        note = (" NOTE: this path looks like test/example/fixture content, so the "
+                "value may be a non-production placeholder — verify before treating "
+                "it as a live leak.")
     return Finding(
         title=f"Exposed secret: {title}"[:120],
         target=target,
@@ -224,17 +244,18 @@ def _secret_to_finding(s: dict, target: str, file_path: str,
             "file": file_path,
             "line": line,
             "severity_raw": s.get("Severity"),
+            "example_path": example_path,
             "redacted": True,  # secret value intentionally omitted from the finding
             "sources": [{"tool": "trivy", "severity": severity}],
             "raw_report_path": raw_report_path,
         },
         severity=severity,
-        confidence=0.9,
+        confidence=confidence,
         status="candidate",
         description=(
             f"trivy detected a likely committed secret ({title}) at "
             f"{file_path}:{line}. The value is redacted from this report; confirm "
-            f"it in the 0600 run artifact, then treat it as compromised."
+            f"it in the 0600 run artifact, then treat it as compromised." + note
         ),
         remediation=(
             "Rotate/revoke the exposed credential now, remove it from the code and "
