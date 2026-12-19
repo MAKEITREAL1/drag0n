@@ -305,3 +305,26 @@ def test_favicon_no_match_is_abstain(scope, monkeypatch, tmp_path):
         assert http.evidence["favicon_hash"] == "116323821"  # still recorded
     finally:
         _favicon._load_map.cache_clear()
+
+
+# --- B1.2a: discover_sans recon primitive -----------------------------------
+
+def test_discover_sans_returns_in_scope_hosts(scope, monkeypatch, tmp_path):
+    """Lean recon returns in-scope, non-wildcard SANs minus the probed host."""
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", _fake_httpx_line(tmp_path, _SAN_LINE))
+    hosts = httpx.discover_sans("https://example.invalid", scope)
+    # example.invalid (self), other-domain.invalid (oos), *.example.invalid
+    # (wildcard) are all excluded; the two in-scope subdomains remain.
+    assert hosts == ["mail.example.invalid", "api.example.invalid"]
+
+
+def test_discover_sans_refuses_out_of_scope_seed(scope, monkeypatch, tmp_path):
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", _fake_httpx_line(tmp_path, _SAN_LINE))
+    with pytest.raises(ScopeError):
+        httpx.discover_sans("https://google.com", scope)
+
+
+def test_discover_sans_empty_when_binary_absent(scope, monkeypatch, tmp_path):
+    """Missing binary -> [] (best-effort recon never aborts the scan)."""
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", str(tmp_path / "nope-httpx"))
+    assert httpx.discover_sans("https://example.invalid", scope) == []

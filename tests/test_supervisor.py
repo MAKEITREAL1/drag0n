@@ -327,3 +327,63 @@ def test_supervise_skip_removes_a_tool(scope, monkeypatch, tmp_path):
     assert "nuclei" in status["skipped"]
     assert "nuclei" not in status["ran"]
     assert "httpx" in status["ran"]
+
+
+def test_supervise_cert_san_fanout_expands_probe_set(scope, monkeypatch, tmp_path):
+    """With fanout_san=True on a web target, supervise probes each seed's TLS
+    cert, adds in-scope SAN hosts to the probe set, and runs the full tool set
+    against them. Scope stays the hard gate (out-of-scope/wildcard excluded)."""
+    # Fake httpx emits a cert whose SANs include one in-scope subdomain, one
+    # out-of-scope name, and a wildcard. discover_sans (TLS-grab) parses it; the
+    # main httpx pass echoes the same line per host.
+    san_line = {
+        "url": "https://example.invalid", "host": "example.invalid",
+        "tls": {
+            "subject_cn": "example.invalid",
+            "subject_an": ["example.invalid", "portal.example.invalid",
+                           "elsewhere.invalid", "*.example.invalid"],
+        },
+    }
+    fake = make_fake_binary(tmp_path, "httpx", f"echo '{json.dumps(san_line)}'\n")
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN", fake)
+    monkeypatch.setenv("DRAG0N_NAABU_BIN",
+                       make_fake_binary(tmp_path, "naabu", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN",
+                       make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
+
+    events, status = [], {}
+    findings, errors = supervise(
+        "https://example.invalid", scope, on_event=events.append, status=status,
+        fanout_san=True,
+        tool_opts={"portscan": {"probe": lambda *a, **k: "closed"},
+                   "banner": {"fetch": lambda *a, **k: (404, None, "")}})
+
+    assert not errors, errors
+    # coverage discloses the fan-out pre-pass
+    assert "cert-san" in status["planned"]
+    assert "cert-san" in status["ran"]
+    # the in-scope SAN host was added and probed by the main httpx pass
+    assert any("portal.example.invalid" in e for e in events
+               if e.startswith("running httpx"))
+    # out-of-scope and wildcard SANs were NOT added to the probe set
+    assert not any("elsewhere.invalid" in e for e in events
+                   if e.startswith("running httpx"))
+    assert not any("*.example.invalid" in e for e in events)
+
+
+def test_supervise_no_fanout_by_default(scope, monkeypatch, tmp_path):
+    """Default (fanout_san=False) keeps the single-target shape — no 'cert-san'."""
+    monkeypatch.setenv("DRAG0N_HTTPX_BIN",
+                       make_fake_binary(tmp_path, "httpx", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NAABU_BIN",
+                       make_fake_binary(tmp_path, "naabu", "echo '{}'\n"))
+    monkeypatch.setenv("DRAG0N_NUCLEI_BIN",
+                       make_fake_binary(tmp_path, "nuclei", "echo '{}'\n"))
+    status: dict = {}
+    _f, errors = supervise(
+        "https://example.invalid", scope, status=status,
+        tool_opts={"portscan": {"probe": lambda *a, **k: "closed"},
+                   "banner": {"fetch": lambda *a, **k: (404, None, "")}})
+    assert not errors
+    assert "cert-san" not in status["planned"]
+    assert "cert-san" not in status["ran"]

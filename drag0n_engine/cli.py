@@ -632,6 +632,12 @@ _SEV_STYLE = {
                    "resolution + crt.sh when online, built-in/wordlist/CT-cache "
                    "offline) and probe the ones that resolve and pass scope. Set "
                    "DRAG0N_SUBS_WORDLIST / DRAG0N_SUBS_CT_CACHE for extra sources.")
+@click.option("--fanout/--no-fanout", default=True, show_default=True,
+              help="For a web target, expand the probe set with in-scope hosts named "
+                   "on each target's TLS certificate (Subject Alternative Names), so "
+                   "sibling hosts on the same cert get the full tool set. Scope is the "
+                   "hard gate: out-of-scope and wildcard SANs are observed but never "
+                   "probed. One level deep, capped at 50 new hosts.")
 @click.option("--proxy", "proxy_mode", type=click.Choice(["auto", "none"]), default="none",
               show_default=True,
               help="'auto' starts the scope-enforcing proxy for you (web targets): it "
@@ -695,7 +701,7 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, probe_files, scan_ua, scan_headers, subdomains, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, probe_files, scan_ua, scan_headers, subdomains, fanout, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
     """Scan TARGET.
 
     TARGET is a URL/host (portscan + httpx probe + banner + nuclei), a local
@@ -790,6 +796,7 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
                 on_event=lambda m: console.print(f"[dim]{m}[/]"),
                 status=scan_status,
                 enum_subdomains=subdomains,
+                fanout_san=fanout,
                 only={t.strip() for t in only_tools.split(",") if t.strip()} if only_tools else None,
                 skip={t.strip() for t in skip_tools.split(",") if t.strip()} if skip_tools else None,
             )

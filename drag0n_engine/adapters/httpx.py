@@ -211,6 +211,82 @@ def _extract_sans(tls: dict) -> list[str]:
     return out
 
 
+def _host_of(target: str) -> str:
+    """Reduce a URL/host/IP to a bare lowercased hostname (no scheme/port/path)."""
+    h = (target or "").strip().rstrip(".").lower()
+    if "://" in h:
+        h = h.split("://", 1)[1]
+    return h.split("/", 1)[0].split(":", 1)[0]
+
+
+def discover_sans(target: str, scope: Scope, timeout: int = 60) -> list[str]:
+    """Fan-out recon primitive: probe `target`'s TLS cert and return the
+    in-scope, non-wildcard SAN hostnames (excluding the probed host itself).
+
+    A LEAN probe — TLS grab only, no favicon/tech-detect — used by the
+    supervisor's fan-out pre-pass to expand the probe set before the main tool
+    loop. It emits no findings (the main httpx pass does that when it probes
+    each discovered host); it only returns hosts. Scope is the hard gate: an
+    out-of-scope or wildcard SAN is never returned as a scannable host.
+
+    Returns [] on any probe failure (binary absent, proxy down, non-zero exit)
+    — fan-out is best-effort and must never abort the scan. Raises ScopeError
+    only if the seed `target` itself is out of scope (that would be a caller
+    bug, not a discovery miss).
+    """
+    ok, reason = scope.check(target)
+    if not ok:
+        raise ScopeError(f"httpx.discover_sans refused '{target}': {reason}")
+    if not is_available():
+        return []
+    proxy_url = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
+    try:
+        require_proxy(proxy_url)
+    except Exception:
+        return []
+
+    cmd = [
+        _binary(), "-u", target,
+        "-json", "-silent", "-no-color", "-tls-grab",
+        "-timeout", str(timeout),
+        "-http-proxy", proxy_url, "-duc",
+    ]
+    rate = scope.limits.rate_limit_per_host
+    if rate:
+        cmd += ["-rl", str(rate)]
+
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False,
+            stdin=subprocess.DEVNULL, env=_proxy_env(scope),
+        )
+    except Exception:
+        return []
+
+    probed = _host_of(target)
+    found: list[str] = []
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        tls = obj.get("tls") or {}
+        if not isinstance(tls, dict):
+            continue
+        for host in _extract_sans(tls):
+            if host.startswith("*.") or host == probed:
+                continue
+            in_scope, _ = scope.check(host)
+            if in_scope and host not in found:
+                found.append(host)
+    return found
+
+
 def san_findings(sans: list[str], probed_host: str, scope: Scope) -> list[Finding]:
     """Turn cert SANs into honest discovery findings, scope-gated.
 
@@ -226,11 +302,7 @@ def san_findings(sans: list[str], probed_host: str, scope: Scope) -> list[Findin
     B1.1 surfaces these; wiring in-scope SANs back into the live probe queue is
     the scope-wide fan-out increment (B1, next). Pure apart from scope.check.
     """
-    probed = (probed_host or "").strip().rstrip(".").lower()
-    # Tolerate a URL being passed as the probed host (strip scheme/path/port).
-    if "://" in probed:
-        probed = probed.split("://", 1)[1]
-    probed = probed.split("/", 1)[0].split(":", 1)[0]
+    probed = _host_of(probed_host)  # tolerate a URL being passed as probed host
 
     out: list[Finding] = []
     for host in sans:

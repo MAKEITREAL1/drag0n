@@ -108,6 +108,7 @@ def supervise(
     on_event: Optional[Callable[[str], None]] = None,
     status: Optional[dict] = None,
     enum_subdomains: bool = False,
+    fanout_san: bool = False,
     only: Optional[set] = None,
     skip: Optional[set] = None,
 ) -> tuple[list[Finding], list[str]]:
@@ -185,6 +186,40 @@ def supervise(
         except Exception as exc:   # discovery must never abort the scan
             tool_errors.append(f"subdomains: {exc}")
             log(f"subdomains: ERROR — {exc}")
+
+    # RECON pre-pass 2: cert-SAN fan-out. Probe each seed host's TLS certificate
+    # and add any in-scope SAN hostnames to the probe set, so sibling hosts named
+    # on the same cert get the FULL tool set (not a partial pass). Scope stays the
+    # hard gate — out-of-scope and wildcard SANs are never added. One level deep
+    # and capped, so a cert with a huge SAN list can't blow up the run. See
+    # adapters/httpx.discover_sans. Off unless the caller opts in (the scan CLI does).
+    MAX_FANOUT = 50
+    fanout_requested = fanout_san and p.kind == "web"
+    if fanout_requested and not _selected("cert-san"):
+        skipped.append("cert-san")
+        log("cert-san fan-out: skipped (tool selection)")
+    elif fanout_requested:
+        from ..adapters import httpx as _httpx_mod
+        log("running cert-san fan-out ...")
+        try:
+            discovered: list[str] = []
+            for seed in list(web_targets):
+                for h in _httpx_mod.discover_sans(seed, scope):
+                    if h not in web_targets and h not in discovered:
+                        discovered.append(h)
+                if len(discovered) >= MAX_FANOUT:
+                    log(f"cert-san fan-out: hit cap of {MAX_FANOUT} new host(s); "
+                        f"stopping expansion")
+                    break
+            discovered = discovered[:MAX_FANOUT]
+            for h in discovered:
+                web_targets.append(h)
+            ran.append("cert-san")
+            log(f"cert-san fan-out: added {len(discovered)} in-scope host(s); "
+                f"probe set is now {len(web_targets)} target(s)")
+        except Exception as exc:   # discovery must never abort the scan
+            tool_errors.append(f"cert-san-fanout: {exc}")
+            log(f"cert-san fan-out: ERROR — {exc}")
 
     for tool in p.tools:
         # Deselected by --only/--skip: record it so the report discloses it
@@ -277,7 +312,9 @@ def supervise(
     if status is not None:
         status.update({
             "kind": p.kind,
-            "planned": (["subdomains"] if sub_requested else []) + list(p.tools),
+            "planned": (["subdomains"] if sub_requested else [])
+                       + (["cert-san"] if fanout_requested else [])
+                       + list(p.tools),
             "ran": ran,
             "skipped": skipped,
             "errors": list(tool_errors),
