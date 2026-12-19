@@ -95,7 +95,8 @@ class DiffResult:
     a_name: str
     b_name: str
     new: list = field(default_factory=list)
-    resolved: list = field(default_factory=list)
+    resolved: list = field(default_factory=list)     # CONFIRMED gone under equal/better coverage
+    unconfirmed: list = field(default_factory=list)  # list[(finding, reason)]: gone, but coverage dropped
     changed: list = field(default_factory=list)      # list[Change]
     unchanged: int = 0
     blocked_new: dict = field(default_factory=dict)   # host -> reason (blocked in B, not A)
@@ -105,6 +106,10 @@ class DiffResult:
     @property
     def changed_count(self) -> int:
         return len(self.changed)
+
+    @property
+    def unconfirmed_count(self) -> int:
+        return len(self.unconfirmed)
 
 
 def _index(findings: list) -> dict:
@@ -232,6 +237,52 @@ def _is_kev(f) -> bool:
     return bool(ev.get("kev")) or bool(ev.get("kev_cves"))
 
 
+def _disappearance_unconfirmed(f, a_status, b_status, a_name, b_name) -> Optional[str]:
+    """Return a reason string if a finding's absence from run B is NOT confirmable
+    as a fix, because coverage of its host/tool dropped between A and B; else None.
+
+    drag0n's core rule: a scanner that was blocked, errored, or simply didn't run
+    must NEVER read as "clean". So a finding that vanished only counts as RESOLVED
+    when B actually re-covered the same ground with equal-or-better reach. If the
+    host got WAF-blocked in B, or the tool that found it errored or didn't run in
+    B (but did in A), the disappearance is "no longer observed", not "fixed".
+
+    Conservative on purpose: any coverage regression on a responsible tool tips a
+    disappearance into unconfirmed — we would rather under-claim a fix than
+    wrongly tell a client something is remediated when we simply didn't look.
+    """
+    a_status = a_status or {}
+    b_status = b_status or {}
+    host = _host(f)
+
+    a_blocked = dict(a_status.get("blocked_hosts") or {})
+    b_blocked = dict(b_status.get("blocked_hosts") or {})
+    if host and host in b_blocked and host not in a_blocked:
+        return f"{host} is WAF-blocked in {b_name} (coverage reduced — not confirmed fixed)"
+
+    # Which tool(s) are responsible for surfacing this finding. Version/CVE
+    # disclosure rides on the web probe (httpx/banner), not the "cve-rollup"
+    # post-step, so check the real probes for those.
+    ev = f.evidence or {}
+    if ev.get("type") in ("version-cve", "version-cve-rollup"):
+        responsible = ("httpx", "banner")
+    else:
+        responsible = (getattr(f, "source_tool", None),)
+
+    a_ran = set(a_status.get("ran") or [])
+    b_ran = set(b_status.get("ran") or [])
+    b_err = " ".join(b_status.get("errors") or [])
+    for tool in responsible:
+        if not tool:
+            continue
+        errored_in_b = tool in b_err
+        if tool in a_ran and (tool not in b_ran or errored_in_b):
+            why = "errored" if errored_in_b else "did not run"
+            return (f"{tool} {why} in {b_name} (ran in {a_name}) — "
+                    f"disappearance not confirmed as a fix")
+    return None
+
+
 def diff(a_findings: list, b_findings: list, *,
          a_name: str = "A", b_name: str = "B",
          a_status: Optional[dict] = None, b_status: Optional[dict] = None) -> DiffResult:
@@ -262,8 +313,22 @@ def diff(a_findings: list, b_findings: list, *,
 
     _diff_version_units(ua, ub, res)
 
+    # HONESTY SPLIT: a finding gone from B is only "resolved" if B actually
+    # re-covered its host/tool. Where coverage dropped (host blocked, tool
+    # errored or didn't run), the disappearance is "no longer observed", not a
+    # confirmed fix. Partition the raw resolved list accordingly.
+    confirmed: list = []
+    for f in res.resolved:
+        reason = _disappearance_unconfirmed(f, a_status, b_status, a_name, b_name)
+        if reason:
+            res.unconfirmed.append((f, reason))
+        else:
+            confirmed.append(f)
+    res.resolved = confirmed
+
     res.new.sort(key=lambda f: _rank(f.severity), reverse=True)
     res.resolved.sort(key=lambda f: _rank(f.severity), reverse=True)
+    res.unconfirmed.sort(key=lambda fr: _rank(fr[0].severity), reverse=True)
 
     # blocked-host delta from scan_status.json coverage
     ab = dict((a_status or {}).get("blocked_hosts") or {})
@@ -291,10 +356,15 @@ def _highlights(res: DiffResult) -> list:
     for f in res.new:
         if _is_kev(f):
             hl.append(f"● NEW KEV exposure: {_label(f)} on {_host(f)}")
-    # resolved criticals/highs
+    # resolved criticals/highs (CONFIRMED — gone under equal/better coverage)
     res_crit = [f for f in res.resolved if _rank(f.severity) >= 4]
     if res_crit:
         hl.append(f"✓ Resolved {len(res_crit)} critical/high finding(s) since {res.a_name}")
+    # criticals/highs that merely stopped being observed — NOT a confirmed fix
+    unconf_crit = [f for f, _ in res.unconfirmed if _rank(f.severity) >= 4]
+    if unconf_crit:
+        hl.append(f"⚠ {len(unconf_crit)} critical/high finding(s) no longer observed but "
+                  f"NOT confirmed fixed (coverage changed since {res.a_name})")
     # blocked-host changes
     for h, r in res.blocked_new.items():
         hl.append(f"⚠ Now WAF-blocked (coverage reduced): {h} — {r}")
@@ -316,11 +386,13 @@ _LABELS = {
     "en": {"title": "drag0n Scan Diff", "base": "Baseline", "new": "New findings",
            "resolved": "Resolved findings", "changed": "Changed findings",
            "unchanged": "Unchanged", "highlights": "Highlights", "none": "(none)",
-           "summary": "Summary"},
+           "summary": "Summary",
+           "unobserved": "No longer observed (coverage changed — not confirmed fixed)"},
     "ar": {"title": "مقارنة فحوصات drag0n", "base": "الأساس", "new": "نتائج جديدة",
            "resolved": "نتائج عولِجت", "changed": "نتائج تغيّرت",
            "unchanged": "دون تغيير", "highlights": "أبرز التغيّرات", "none": "(لا شيء)",
-           "summary": "الملخّص"},
+           "summary": "الملخّص",
+           "unobserved": "لم تَعُد تُرصَد (تغيّرت التغطية — لم يُؤكَّد إصلاحها)"},
 }
 
 
@@ -330,7 +402,8 @@ def render_markdown(res: DiffResult, lang: str = "en") -> str:
          f"**{lx['base']}:** `{res.a_name}` \u2192 `{res.b_name}`", "",
          f"**{lx['summary']}:** {len(res.new)} {lx['new'].lower()}, "
          f"{len(res.resolved)} {lx['resolved'].lower()}, "
-         f"{res.changed_count} {lx['changed'].lower()}, {res.unchanged} {lx['unchanged'].lower()}", ""]
+         f"{res.changed_count} {lx['changed'].lower()}, {res.unchanged} {lx['unchanged'].lower()}"
+         + (f", {res.unconfirmed_count} {lx['unobserved'].lower()}" if res.unconfirmed else ""), ""]
     if res.highlights:
         L += [f"## {lx['highlights']}", ""] + [f"- {h}" for h in res.highlights] + [""]
     L += [f"## {lx['new']} ({len(res.new)})", ""]
@@ -339,6 +412,10 @@ def render_markdown(res: DiffResult, lang: str = "en") -> str:
     L += [f"## {lx['resolved']} ({len(res.resolved)})", ""]
     L += ([f"- **[{f.severity}]** {f.title} — `{_host(f)}`" for f in res.resolved]
           or [lx["none"]]) + [""]
+    if res.unconfirmed:
+        L += [f"## {lx['unobserved']} ({res.unconfirmed_count})", ""]
+        L += [f"- **[{f.severity}]** {f.title} — `{_host(f)}` — _{reason}_"
+              for f, reason in res.unconfirmed] + [""]
     L += [f"## {lx['changed']} ({res.changed_count})", ""]
     L += ([f"- {c.after.title} — `{_host(c.after)}`: {'; '.join(c.reasons)}"
            for c in res.changed] or [lx["none"]]) + [""]
@@ -374,8 +451,9 @@ def render_html(res: DiffResult, lang: str = "en") -> str:
              f'<p><b>{esc(lx["base"])}:</b> <code>{esc(res.a_name)}</code> \u2192 '
              f'<code>{esc(res.b_name)}</code></p>',
              f'<p><b>{esc(lx["summary"])}:</b> {len(res.new)} / {len(res.resolved)} / '
-             f'{res.changed_count} / {res.unchanged} '
-             f'({esc(lx["new"])} / {esc(lx["resolved"])} / {esc(lx["changed"])} / {esc(lx["unchanged"])})</p>']
+             f'{res.changed_count} / {res.unchanged} / {res.unconfirmed_count} '
+             f'({esc(lx["new"])} / {esc(lx["resolved"])} / {esc(lx["changed"])} / '
+             f'{esc(lx["unchanged"])} / {esc(lx["unobserved"])})</p>']
     if res.highlights:
         parts.append(f'<h2>{esc(lx["highlights"])}</h2><div class="hl"><ul>'
                      + "".join(f"<li>{esc(h)}</li>" for h in res.highlights) + "</ul></div>")
@@ -383,6 +461,12 @@ def render_html(res: DiffResult, lang: str = "en") -> str:
                  + ("".join(li_f(f) for f in res.new) or f"<li>{esc(lx['none'])}</li>") + "</ul>")
     parts.append(f'<h2>{esc(lx["resolved"])} ({len(res.resolved)})</h2><ul>'
                  + ("".join(li_f(f) for f in res.resolved) or f"<li>{esc(lx['none'])}</li>") + "</ul>")
+    if res.unconfirmed:
+        parts.append(f'<h2>{esc(lx["unobserved"])} ({res.unconfirmed_count})</h2><ul>'
+                     + "".join(f'<li><span class="sev {esc(f.severity)}">{esc(f.severity)}</span> '
+                               f'{esc(f.title)} <code>{esc(_host(f))}</code> '
+                               f'<em>{esc(reason)}</em></li>'
+                               for f, reason in res.unconfirmed) + "</ul>")
     parts.append(f'<h2>{esc(lx["changed"])} ({res.changed_count})</h2><ul>'
                  + ("".join(f'<li>{esc(c.after.title)} <code>{esc(_host(c.after))}</code>: '
                             f'{esc("; ".join(c.reasons))}</li>' for c in res.changed)

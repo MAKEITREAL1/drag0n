@@ -1123,7 +1123,9 @@ def diff_cmd(run_a, run_b, lang, md_path, html_path):
 
     console.print(f"[bold]diff[/] {res.a_name} \u2192 {res.b_name}: "
                   f"[green]{len(res.new)} new[/], [cyan]{len(res.resolved)} resolved[/], "
-                  f"[yellow]{res.changed_count} changed[/], {res.unchanged} unchanged")
+                  f"[yellow]{res.changed_count} changed[/], {res.unchanged} unchanged"
+                  + (f", [magenta]{res.unconfirmed_count} no-longer-observed[/]"
+                     if res.unconfirmed else ""))
     if res.highlights:
         console.print(f"\n[bold]Highlights[/]")
         for h in res.highlights:
@@ -1133,9 +1135,13 @@ def diff_cmd(run_a, run_b, lang, md_path, html_path):
         for f in res.new:
             console.print(f"  [{f.severity}] {f.title} — {_sd_host(f)}")
     if res.resolved:
-        console.print(f"\n[bold]Resolved[/]")
+        console.print(f"\n[bold]Resolved[/] [dim](confirmed — gone under equal/better coverage)[/]")
         for f in res.resolved:
             console.print(f"  [{f.severity}] {f.title} — {_sd_host(f)}")
+    if res.unconfirmed:
+        console.print(f"\n[bold]No longer observed[/] [dim](coverage changed — NOT confirmed fixed)[/]")
+        for f, reason in res.unconfirmed:
+            console.print(f"  [{f.severity}] {f.title} — {_sd_host(f)} [dim]({reason})[/]")
     if res.changed:
         console.print(f"\n[bold]Changed[/]")
         for c in res.changed:

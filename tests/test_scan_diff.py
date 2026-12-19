@@ -164,3 +164,86 @@ def test_render_markdown_and_html_en_ar():
     assert "مقارنة فحوصات drag0n" in ar
     ar_html = scan_diff.render_html(res, "ar")
     assert 'dir="rtl"' in ar_html
+
+
+# --- B1.2b: resolved vs. no-longer-observed (coverage-honest) ---------------
+
+def test_disappeared_under_blocked_host_is_unconfirmed():
+    """A finding gone in B whose host got WAF-blocked in B is NOT 'resolved' —
+    we didn't cover that host, so we can't claim a fix."""
+    res = scan_diff.diff(
+        [_nuclei("Directory listing", "h.example.com", "high")], [],
+        a_status={"blocked_hosts": {}, "ran": ["nuclei"]},
+        b_status={"blocked_hosts": {"h.example.com": "WAF 403"}, "ran": ["nuclei"]})
+    assert res.resolved == []
+    assert res.unconfirmed_count == 1
+    f, reason = res.unconfirmed[0]
+    assert f.title == "Directory listing"
+    assert "WAF-blocked" in reason
+
+
+def test_disappeared_under_tool_error_is_unconfirmed():
+    res = scan_diff.diff(
+        [_nuclei("Directory listing", "h.example.com", "high")], [],
+        a_status={"ran": ["nuclei"], "blocked_hosts": {}},
+        b_status={"ran": [], "errors": ["nuclei[h.example.com]: boom"], "blocked_hosts": {}})
+    assert res.resolved == []
+    assert res.unconfirmed_count == 1
+    assert "errored" in res.unconfirmed[0][1]
+
+
+def test_disappeared_under_tool_not_run_is_unconfirmed():
+    res = scan_diff.diff(
+        [_nuclei("Directory listing", "h.example.com", "high")], [],
+        a_status={"ran": ["nuclei"], "blocked_hosts": {}},
+        b_status={"ran": [], "skipped": ["nuclei"], "blocked_hosts": {}})
+    assert res.resolved == []
+    assert res.unconfirmed_count == 1
+    assert "did not run" in res.unconfirmed[0][1]
+
+
+def test_disappeared_under_full_coverage_is_resolved():
+    """Same coverage, no blocks, tool ran in both -> a genuine, CONFIRMED fix."""
+    res = scan_diff.diff(
+        [_nuclei("Directory listing", "h.example.com", "high")], [],
+        a_status={"ran": ["nuclei"], "blocked_hosts": {}},
+        b_status={"ran": ["nuclei"], "blocked_hosts": {}})
+    assert res.unconfirmed == []
+    assert [f.title for f in res.resolved] == ["Directory listing"]
+
+
+def test_version_rollup_unconfirmed_when_probe_coverage_drops():
+    """A version rollup gone in B is unconfirmed when the web probe (httpx)
+    didn't run in B — the version may simply not have been disclosed this run."""
+    res = scan_diff.diff(
+        [_rollup("tomcat", "9.0.91", 5, "portal.ust.edu.ye")], [],
+        a_status={"ran": ["httpx", "banner"], "blocked_hosts": {}},
+        b_status={"ran": ["banner"], "blocked_hosts": {}})
+    assert res.resolved == []
+    assert res.unconfirmed_count == 1
+    assert "httpx" in res.unconfirmed[0][1]
+
+
+def test_unconfirmed_crit_is_flagged_not_counted_as_resolved():
+    res = scan_diff.diff(
+        [_nuclei("RCE", "h.example.com", "critical")], [],
+        a_status={"ran": ["nuclei"], "blocked_hosts": {}},
+        b_status={"ran": ["nuclei"], "blocked_hosts": {"h.example.com": "403"}})
+    # not claimed as a resolved critical
+    assert not any("Resolved" in h and "critical" in h for h in res.highlights)
+    # instead flagged as unconfirmed
+    assert any("NOT confirmed fixed" in h for h in res.highlights)
+
+
+def test_renderers_include_unobserved_section():
+    res = scan_diff.diff(
+        [_nuclei("Directory listing", "h.example.com", "high")], [],
+        a_status={"ran": ["nuclei"], "blocked_hosts": {}},
+        b_status={"ran": ["nuclei"], "blocked_hosts": {"h.example.com": "403"}})
+    md = scan_diff.render_markdown(res, "en")
+    assert "No longer observed" in md and "Directory listing" in md
+    html = scan_diff.render_html(res, "en")
+    assert "No longer observed" in html
+    # Arabic variant renders its own label and stays RTL
+    md_ar = scan_diff.render_markdown(res, "ar")
+    assert "لم تَعُد تُرصَد" in md_ar
