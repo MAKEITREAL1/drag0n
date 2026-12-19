@@ -91,7 +91,10 @@ def _dedupe_key(f: Finding) -> Optional[tuple]:
         pkg = ev.get("package") or ev.get("rule")
         version = ev.get("installed_version") or ev.get("version")
         if cve and pkg and version:
-            return ("container", cve, pkg, version)
+            # Package names are case-insensitive (PyPI/npm): "flask" and "Flask"
+            # are the same package, so lowercase the key to merge them instead of
+            # emitting the same CVE as two rows.
+            return ("container", cve, str(pkg).lower(), version)
     elif ev.get("type") == "code":
         cwe = f.cwe or ev.get("rule")
         file_ = ev.get("file")

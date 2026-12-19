@@ -307,3 +307,18 @@ def test_verify_findings_returns_info():
     assert info["verified_count"] == 0
     assert info["total_eligible"] == 0
     assert info["spent_usd"] == 0.0
+
+def test_dedupe_container_package_case_insensitive():
+    # "flask" and "Flask" are the same package: the same CVE must merge to one row,
+    # not split because of case.
+    f1 = _finding("CVE-X in flask", source_tool="trivy", evidence={
+        "type": "container", "cve": "CVE-X", "package": "flask",
+        "installed_version": "3.0.0",
+        "sources": [{"tool": "trivy", "severity": "low", "confidence": 0.7}]})
+    f2 = _finding("CVE-X in Flask", source_tool="grype", evidence={
+        "type": "container", "cve": "CVE-X", "package": "Flask",
+        "installed_version": "3.0.0",
+        "sources": [{"tool": "grype", "severity": "low", "confidence": 0.6}]})
+    result = dedupe([f1, f2])
+    assert len(result) == 1                                  # merged despite case
+    assert {s["tool"] for s in result[0].evidence["sources"]} == {"trivy", "grype"}

@@ -22,7 +22,13 @@ The same collapse applies to **dependency CVEs** (``type == "container"`` from
 trivy/grype on a source tree or image): there the fix unit is the package, so the
 rows group by (package, installed_version) and roll up to one "upgrade <package>
 to <fixed>: clears N CVEs" finding. CVE ids are de-duped within the group, so a
-package reported by BOTH trivy and grype is not double-counted.
+package reported by BOTH trivy and grype is not double-counted; package names are
+matched case-insensitively (flask == Flask).
+
+And to **misconfigurations** (``type == "config"`` from trivy): one IaC/Dockerfile/
+k8s rule (AWS-0124, KSV-0009, …) can fire dozens of times across a repo, so the
+rows group by rule id into one "<rule>: N occurrences across M files" finding with
+the per-location breakdown kept in evidence.
 
 It is a presentation layer over trivy/grype output — it invents no severity and
 changes no status (everything stays ``candidate``). Groups below the threshold,
@@ -62,6 +68,16 @@ def _is_dep_cve(f: Finding) -> bool:
             and f.status == "candidate"
             and bool(ev.get("package")) and bool(ev.get("installed_version"))
             and bool(ev.get("cve")))
+
+
+def _is_misconfig(f: Finding) -> bool:
+    """A trivy IaC/Dockerfile/k8s misconfiguration (type 'config'). One rule
+    (AWS-0124, KSV-0009, DS-0002, …) can fire dozens of times across a repo, which
+    walls up the report; the fix unit is the rule, so these group by rule id."""
+    ev = f.evidence or {}
+    return (ev.get("type") == "config"
+            and f.status == "candidate"
+            and bool(ev.get("rule")))
 
 
 def _sort_cve_records(cves: list) -> None:
@@ -286,6 +302,50 @@ def _make_dep_rollup(group: list) -> Finding:
     )
 
 
+def _make_misconfig_rollup(group: list) -> Finding:
+    ev0 = group[0].evidence or {}
+    rule = ev0.get("rule")
+    # distinct locations (file:line), so the same rule+file+line reported twice
+    # doesn't inflate the count
+    locations: list = []
+    seen: set = set()
+    for f in group:
+        ev = f.evidence or {}
+        loc = (ev.get("file") or ev.get("target") or f.target or "", ev.get("line"))
+        if loc not in seen:
+            seen.add(loc)
+            locations.append({"file": loc[0], "line": loc[1]})
+    files = sorted({loc["file"] for loc in locations if loc["file"]})
+    top_sev = max((f.severity for f in group), key=_rank, default="informational")
+    conf = max([float(f.confidence or 0.0) for f in group] + [0.6])
+    # the rule's message/remediation is the same for every occurrence
+    msg = (ev0.get("message") or group[0].title or rule)
+    evidence = {
+        "type": "misconfig-rollup",
+        "rule": rule,
+        "message": msg,
+        "count": len(locations),
+        "locations": locations,
+        "files": files,
+        "rolled_ids": [f.id for f in group],
+    }
+    shown = ", ".join(files[:6]) + ("" if len(files) <= 6 else f" (+{len(files) - 6} more)")
+    desc = (f"drag0n grouped {len(locations)} occurrence(s) of misconfiguration "
+            f"{rule} across {len(files)} file(s): {shown}. Same rule, same fix — "
+            f"apply it at each location.")
+    return Finding(
+        title=f"{rule}: {len(locations)} occurrences — {str(msg)[:80]}",
+        target=group[0].target,
+        source_tool="misconfig-rollup",
+        evidence=evidence,
+        severity=top_sev,
+        confidence=conf,
+        status="candidate",
+        description=desc,
+        remediation=group[0].remediation or f"Resolve {rule} at each listed location.",
+    )
+
+
 def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
     """Return findings with large version-CVE groups collapsed into rollups.
 
@@ -298,13 +358,20 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
     ver_groups: dict = {}
     # dependency-CVE groups (code/image: package+version from trivy/grype)
     dep_groups: dict = {}
+    # misconfig groups (code/image: one IaC/Dockerfile/k8s rule firing many times)
+    cfg_groups: dict = {}
     for f in findings:
         if _is_candidate_cve(f):
             ev = f.evidence or {}
             ver_groups.setdefault((ev.get("product"), ev.get("version")), []).append(f)
         elif _is_dep_cve(f):
             ev = f.evidence or {}
-            dep_groups.setdefault((ev.get("package"), ev.get("installed_version")), []).append(f)
+            # package names are case-insensitive, so group flask/Flask together
+            dep_groups.setdefault(
+                (str(ev.get("package")).lower(), ev.get("installed_version")), []).append(f)
+        elif _is_misconfig(f):
+            ev = f.evidence or {}
+            cfg_groups.setdefault(ev.get("rule"), []).append(f)
 
     ver_collapse = {k: v for k, v in ver_groups.items() if len(v) >= group_min}
     # Gate dep rollup on UNIQUE CVE count, not raw finding count: trivy and grype
@@ -314,15 +381,24 @@ def rollup(findings: list, *, group_min: int = GROUP_MIN) -> list:
         return {(f.evidence or {}).get("cve") for f in group} - {None}
     dep_collapse = {k: v for k, v in dep_groups.items()
                     if len(_uniq_cves(v)) >= group_min}
-    if not ver_collapse and not dep_collapse:
+    # Gate misconfig rollup on UNIQUE (file, line) count for the same reason.
+    def _uniq_locs(group: list) -> set:
+        return {((f.evidence or {}).get("file"), (f.evidence or {}).get("line"))
+                for f in group}
+    cfg_collapse = {k: v for k, v in cfg_groups.items()
+                    if len(_uniq_locs(v)) >= group_min}
+    if not ver_collapse and not dep_collapse and not cfg_collapse:
         return list(findings)
 
     validated = _validated_map(findings)
     rolled_ids = {f.id for g in ver_collapse.values() for f in g}
     rolled_ids |= {f.id for g in dep_collapse.values() for f in g}
+    rolled_ids |= {f.id for g in cfg_collapse.values() for f in g}
     out = [f for f in findings if f.id not in rolled_ids]
     for key, group in ver_collapse.items():
         out.append(_make_rollup(group, findings, validated.get(key, set())))
     for group in dep_collapse.values():
         out.append(_make_dep_rollup(group))
+    for group in cfg_collapse.values():
+        out.append(_make_misconfig_rollup(group))
     return out

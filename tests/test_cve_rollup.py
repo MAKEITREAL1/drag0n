@@ -218,3 +218,56 @@ def test_dep_rollup_not_eager_on_cross_tool_dupes():
     out = cve_rollup.rollup(findings)
     assert not _dep_rollups(out)
     assert len([f for f in out if (f.evidence or {}).get("type") == "container"]) == 4
+
+
+# --- misconfig grouping (trivy, type "config") -----------------------------
+
+def _cfg(rule, file, line, *, severity="high", message="root user", target="/repo"):
+    return Finding(
+        title=f"{rule}: {message}", target=target, source_tool="trivy",
+        evidence={"type": "config", "rule": rule, "file": file, "line": line,
+                  "message": message},
+        severity=severity, confidence=0.7, status="candidate",
+        description="misconfig", remediation=f"fix {rule}")
+
+
+def _cfg_rollups(findings):
+    return [f for f in findings if (f.evidence or {}).get("type") == "misconfig-rollup"]
+
+
+def test_misconfig_rule_collapses_across_files():
+    findings = [_cfg("AWS-0124", "a.tf", 3), _cfg("AWS-0124", "b.tf", 5),
+                _cfg("AWS-0124", "c.tf", 7)]
+    out = cve_rollup.rollup(findings)
+    assert not [f for f in out if (f.evidence or {}).get("type") == "config"]
+    rl = _cfg_rollups(out)
+    assert len(rl) == 1
+    ev = rl[0].evidence
+    assert ev["rule"] == "AWS-0124" and ev["count"] == 3
+    assert sorted(ev["files"]) == ["a.tf", "b.tf", "c.tf"]
+    assert "AWS-0124" in rl[0].title
+
+
+def test_misconfig_dedupes_identical_location():
+    findings = [_cfg("KSV-0009", "k.yaml", 1), _cfg("KSV-0009", "k.yaml", 1),  # dup
+                _cfg("KSV-0009", "k.yaml", 2), _cfg("KSV-0009", "k.yaml", 3)]
+    out = cve_rollup.rollup(findings)
+    rl = _cfg_rollups(out)
+    assert len(rl) == 1
+    assert rl[0].evidence["count"] == 3        # dup (file,line) collapsed
+
+
+def test_small_misconfig_group_untouched():
+    findings = [_cfg("DS-0002", "Dockerfile", 1), _cfg("DS-0002", "Dockerfile2", 1)]
+    out = cve_rollup.rollup(findings)          # 2 < GROUP_MIN
+    assert not _cfg_rollups(out)
+    assert len([f for f in out if (f.evidence or {}).get("type") == "config"]) == 2
+
+
+def test_dep_grouping_is_case_insensitive():
+    # flask / Flask / FLASK at the same version -> one rollup (3 unique CVEs)
+    findings = [_dep("CVE-1", "flask", "3.0.0"), _dep("CVE-2", "Flask", "3.0.0"),
+                _dep("CVE-3", "FLASK", "3.0.0")]
+    out = cve_rollup.rollup(findings)
+    rl = _dep_rollups(out)
+    assert len(rl) == 1 and rl[0].evidence["count"] == 3
