@@ -1270,6 +1270,7 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     res.findings.extend(blind_res.findings)
     res.inconclusive += blind_res.inconclusive
     res.skipped_state_changing += blind_res.skipped_state_changing
+    res.auth_required += blind_res.auth_required
     res.capped = res.capped or blind_res.capped
 
     # B2.4b — IDOR/access-control, only with a second identity (A vs B vs unauth).
@@ -1292,9 +1293,13 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     validated = [f for f in vulns if f.status == "validated"]
     console.print(f"[bold]active checks:[/] [red]{len(validated)} validated[/], "
                   f"{len(vulns) - len(validated)} candidate(s); "
+                  f"[yellow]{res.auth_required} auth-blocked (need token)[/], "
                   f"{res.inconclusive} inconclusive, "
                   f"{res.skipped_state_changing} state-changing skipped"
                   + (" [yellow](budget hit — partial)[/]" if res.capped else ""))
+    if res.auth_required and not authed:
+        console.print("  [dim]tip: many params sit behind an auth wall — re-run with "
+                      "--auth-bearer <token> / --auth-cookie to test them.[/]")
     for f in sorted(vulns, key=lambda x: 0 if x.status == "validated" else 1):
         tag = "[red]VALIDATED[/]" if f.status == "validated" else "[yellow]candidate[/]"
         console.print(f"  {tag} [{f.severity}] {f.title}")

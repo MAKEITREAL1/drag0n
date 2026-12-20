@@ -117,3 +117,11 @@ def test_runner_skips_state_changing():
         return Resp(status=200, body="x", url=url)
     res = blind.run_blind_sqli(pts, scope=None, send=fake)
     assert res.skipped_state_changing == 1 and calls == []
+
+
+def test_blind_runner_auth_wall_not_counted_clean():
+    def wall(method, url, **kw):
+        return Resp(status=401, body='{"detail":"Not authenticated"}', url=url)
+    res = blind.run_blind_sqli(_pt(), scope=None, send=wall)
+    assert res.auth_required == 1 and res.tested == 0
+    assert not [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]

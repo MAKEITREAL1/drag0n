@@ -31,7 +31,7 @@ from typing import Callable
 
 from ..findings import Finding
 from ..scope import ScopeError
-from .active import ActiveResult
+from .active import ActiveResult, is_auth_wall
 from .http import Resp, with_query
 
 # Boolean contexts: (name, true_template, false_template); {v} = the base value.
@@ -142,6 +142,17 @@ def run_blind_sqli(points, scope, send: Callable, *, delay: int = 3, samples: in
 
         confirmed = False
         try:
+            # --- auth-wall gate: a 401/403 baseline means we can't test the
+            # endpoint's logic; record auth-required (NOT clean) and skip. ---
+            probe0 = send("GET", with_query(p.url, p.param, "1"))
+            res.requests_made += 1
+            if not probe0.ok:
+                res.inconclusive += 1
+                continue
+            if is_auth_wall(probe0):
+                res.auth_required += 1
+                continue
+
             # --- boolean-based ---
             for _name, t_tmpl, f_tmpl in _BOOL_CONTEXTS:
                 if res.requests_made + 3 > max_requests:
@@ -201,9 +212,9 @@ def run_blind_sqli(points, scope, send: Callable, *, delay: int = 3, samples: in
             continue
 
     note = (f"Blind SQLi checks: tested {res.tested} result(s) across "
-            f"{res.requests_made} request(s); {res.inconclusive} inconclusive "
-            f"(blocked/errored — not 'clean'); {res.skipped_state_changing} "
-            f"state-changing point(s) skipped.")
+            f"{res.requests_made} request(s); {res.auth_required} param(s) behind an "
+            f"auth wall (NOT tested); {res.inconclusive} inconclusive (blocked/errored); "
+            f"{res.skipped_state_changing} state-changing point(s) skipped.")
     if res.capped:
         note += f" Request budget {max_requests} reached — coverage partial."
     res.findings.append(Finding(

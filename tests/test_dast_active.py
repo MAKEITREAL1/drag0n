@@ -207,3 +207,28 @@ def test_direct_sender_still_scope_gates():
         send("GET", "https://google.com/")        # off-scope refused even direct
     r = send("GET", "https://example.invalid/openapi.json")
     assert r.ok and len(fake.seen) == 1           # in-scope request went through
+
+
+# --- B2.10: auth-wall honesty (401/403 != clean) ---------------------------
+
+def test_is_auth_wall():
+    assert active.is_auth_wall(Resp(status=401, body='{"detail":"Not authenticated"}'))
+    assert active.is_auth_wall(Resp(status=403, body="forbidden"))
+    assert active.is_auth_wall(Resp(status=302, body=""))
+    assert active.is_auth_wall(Resp(status=200, body="Please log in"))
+    assert not active.is_auth_wall(Resp(status=200, body="here are your results"))
+
+
+def test_runner_auth_wall_not_counted_clean():
+    pt = _points(("https://example.invalid/api/data?id=1", "id", "query"))
+
+    def wall(method, url, **kw):
+        return Resp(status=401, headers={"Content-Type": "application/json"},
+                    body='{"detail":"Not authenticated"}', url=url)
+
+    res = active.run_active_checks(pt, scope=None, send=wall)
+    assert res.auth_required == 1
+    assert res.tested == 0                      # nothing really tested
+    assert not [f for f in res.findings if f.evidence.get("type") in ("dast-xss", "dast-sqli")]
+    cov = [f for f in res.findings if f.evidence.get("type") == "coverage"][0]
+    assert "auth wall" in cov.description and "not 'clean'" in cov.description

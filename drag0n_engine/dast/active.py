@@ -107,8 +107,26 @@ class ActiveResult:
     tested: int = 0            # (point, check) pairs actually exercised
     inconclusive: int = 0      # blocked/errored requests — abstains
     skipped_state_changing: int = 0  # body/cookie points not tested (gate off)
+    auth_required: int = 0     # params behind a 401/403 wall — NOT tested, NOT clean
     requests_made: int = 0
     capped: bool = False
+
+
+_AUTH_HINTS = ("not authenticated", "unauthorized", "forbidden", "login required",
+               "please log in", "sign in", "token", "credentials")
+
+
+def is_auth_wall(r) -> bool:
+    """True if a response is an authentication/authorization wall rather than a
+    real resource — so probing it tests nothing. A 401/403, a redirect, or an
+    auth-ish body. Such a param must read as 'not tested (auth required)', never
+    as 'clean', because we never reached the endpoint's actual logic.
+    """
+    status = getattr(r, "status", 0)
+    if status in (401, 403) or (300 <= status < 400):
+        return True
+    head = (getattr(r, "body", "") or "")[:400].lower()
+    return any(h in head for h in _AUTH_HINTS)
 
 
 def _sev_for(verdict: str) -> tuple[str, float, str]:
@@ -141,6 +159,18 @@ def run_active_checks(points, scope, send: Callable, *, max_requests: int = 500,
 
         host = ""
         try:
+            # --- auth-wall gate: if the baseline is 401/403, we can't test this
+            # endpoint's logic. Record it as auth-required (NOT clean) and move on.
+            base_url = with_query(p.url, p.param, "1")
+            base = send("GET", base_url)
+            res.requests_made += 1
+            if not base.ok:
+                res.inconclusive += 1
+                continue
+            if is_auth_wall(base):
+                res.auth_required += 1
+                continue
+
             # --- reflected XSS: one GET with an inert marker ---
             marker, payload = make_xss_probe()
             xss_url = with_query(p.url, p.param, payload)
@@ -177,19 +207,17 @@ def run_active_checks(points, scope, send: Callable, *, max_requests: int = 500,
                 else:
                     res.tested += 1
 
-            # --- error-based SQLi: benign baseline vs single-quote probe ---
+            # --- error-based SQLi: reuse the benign baseline vs a quote probe ---
             if res.requests_made + 1 > max_requests:
                 res.capped = True
                 break
-            base_url = with_query(p.url, p.param, "1")
             probe_url = with_query(p.url, p.param, "1" + SQL_PROBE)
-            rb = send("GET", base_url)
             rp = send("GET", probe_url)
-            res.requests_made += 2
-            if not rb.ok or not rp.ok:
+            res.requests_made += 1
+            if not rp.ok:
                 res.inconclusive += 1
             else:
-                verdict, sig = detect_sql_error(rb.body, rp.body)
+                verdict, sig = detect_sql_error(base.body, rp.body)
                 if verdict != "none":
                     sev, conf, status = _sev_for(verdict)
                     res.tested += 1
@@ -221,16 +249,17 @@ def run_active_checks(points, scope, send: Callable, *, max_requests: int = 500,
 
     # coverage disclosure — what was tested, skipped, inconclusive
     note = (f"Active checks: tested {res.tested} point/check result(s) across "
-            f"{res.requests_made} request(s); {res.inconclusive} inconclusive "
-            f"(blocked/errored — not 'clean'); {res.skipped_state_changing} "
-            f"state-changing point(s) skipped (gate off).")
+            f"{res.requests_made} request(s); {res.auth_required} param(s) behind an "
+            f"auth wall (NOT tested — need credentials, not 'clean'); "
+            f"{res.inconclusive} inconclusive (blocked/errored); "
+            f"{res.skipped_state_changing} state-changing point(s) skipped (gate off).")
     if res.capped:
         note += f" Request budget {max_requests} reached — coverage partial."
     res.findings.append(Finding(
         title="DAST active-check coverage",
         target="(active checks)", source_tool="dast",
         evidence={"type": "coverage", "stage": "active", "tested": res.tested,
-                  "inconclusive": res.inconclusive,
+                  "inconclusive": res.inconclusive, "auth_required": res.auth_required,
                   "skipped_state_changing": res.skipped_state_changing,
                   "requests": res.requests_made, "capped": res.capped},
         severity="informational", confidence=0.9, status="candidate",
