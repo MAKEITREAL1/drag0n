@@ -1165,6 +1165,55 @@ def _sd_host(f):
     return _host(f)
 
 
+@main.command("crawl")
+@click.argument("target")
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+@click.option("--depth", default=3, show_default=True, type=int,
+              help="Maximum crawl depth.")
+@click.option("--max-endpoints", default=500, show_default=True, type=int,
+              help="Cap on in-scope endpoints kept (surface marked partial if hit).")
+def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> None:
+    """Map a web target's attack surface (DAST B2.1 — discovery only, no payloads).
+
+    Crawls TARGET through the scope proxy and prints the in-scope endpoints and
+    injectable parameters it found, plus how many out-of-scope URLs it refused to
+    follow. Sends no attack payloads and changes no state; this is the map the
+    active checks (B2.2+) will work from. Scope is the hard gate — nothing outside
+    scope.yaml is ever added to the surface."""
+    from .adapters import katana
+
+    sc = _load_scope(scope_path)
+    try:
+        res = katana.crawl(target, sc, max_depth=depth, max_endpoints=max_endpoints)
+    except ScopeError as e:
+        err.print(f"[bold red]Scope error:[/] {e}")
+        sys.exit(2)
+
+    if not res.ok:
+        for f in res.findings:
+            console.print(f"[yellow]⚠ {f.title}[/]")
+            console.print(f"  [dim]{f.description}[/]")
+        sys.exit(1)
+
+    params = [p for p in res.points if p.param]
+    console.print(f"[bold]crawl[/] {target}: [green]{res.reached} in-scope endpoint(s)[/], "
+                  f"[cyan]{len(params)} injectable parameter(s)[/], "
+                  f"[dim]{res.out_of_scope_skipped} out-of-scope URL(s) refused[/]")
+    if res.endpoints:
+        console.print("\n[bold]Endpoints[/]")
+        for u in res.endpoints[:40]:
+            console.print(f"  {u}")
+        if len(res.endpoints) > 40:
+            console.print(f"  [dim]... and {len(res.endpoints) - 40} more[/]")
+    if params:
+        console.print("\n[bold]Injectable parameters[/] [dim](method · param @ location)[/]")
+        for p in params[:40]:
+            console.print(f"  {p.method} · [cyan]{p.param}[/] @ {p.location} — {p.url}")
+        if len(params) > 40:
+            console.print(f"  [dim]... and {len(params) - 40} more[/]")
+
+
 @main.command("tui")
 @click.option("--runs-dir", "runs_dir", default="runs", show_default=True,
               help="Directory of run folders to browse.")

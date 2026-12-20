@@ -1,0 +1,245 @@
+"""Crawler + attack-surface map — Phase B2.1 (DAST discovery, no payloads).
+
+This is the FIRST half of drag0n's DAST capability and, by design, the safe half:
+it only *discovers* the application's shape — endpoints, parameters, forms — so the
+later active checks (B2.2+) have a map to work from. It sends no attack payloads and
+changes no state. It is built on projectdiscovery **katana** (consistent with the
+httpx/naabu/nuclei toolchain), driven through the scope proxy.
+
+Honest and scope-safe by construction:
+
+  * EVERY discovered URL is run through ``scope.check()``. A crawler naturally
+    wanders (off-site links, third-party assets); drag0n keeps ONLY in-scope URLs
+    in the attack surface and *counts* the out-of-scope ones it refused to follow.
+    The surface never contains a target we weren't authorised to test.
+  * Bounded: depth- and endpoint-capped so a large site can't produce an unbounded
+    crawl. The caps are disclosed in the coverage finding.
+  * Abstain, never "clean": if the crawler is unavailable, errors, or is blocked,
+    that is recorded as a disclosure finding ("attack surface NOT mapped — reason"),
+    never a silent empty result that could read as "nothing to test".
+  * Passive w.r.t. state: discovery uses safe methods only. Form *targets* are
+    mapped as injectable points, but submitting them is a later, gated step.
+
+Everything that shells out is injectable (``DRAG0N_KATANA_BIN``) so the unit tests
+run with a fake binary and no network.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from typing import Optional
+from urllib.parse import parse_qsl, urlparse
+
+from ..findings import Finding
+from ..scope import Scope, ScopeError
+
+
+@dataclass(frozen=True)
+class InjectionPoint:
+    """One place an active check could later inject into."""
+    method: str            # GET / POST / ...
+    url: str               # the endpoint (without the injected param's value mattering)
+    param: str             # parameter name ("" for a bare path with no params)
+    location: str          # query | body | path | header | cookie
+    value: str = ""        # the value observed during the crawl (context only)
+    source: str = "crawl"  # crawl | form
+
+
+@dataclass
+class CrawlResult:
+    endpoints: list[str] = field(default_factory=list)       # in-scope URLs discovered
+    points: list[InjectionPoint] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)    # coverage / disclosure
+    reached: int = 0                                          # in-scope endpoints kept
+    out_of_scope_skipped: int = 0                             # URLs refused by scope
+    ok: bool = True                                           # False => crawl did not run cleanly
+
+
+def _binary() -> str:
+    return os.getenv("DRAG0N_KATANA_BIN") or "katana"
+
+
+def is_available() -> bool:
+    return bool(shutil.which(_binary()) or os.getenv("DRAG0N_KATANA_BIN"))
+
+
+def _proxy_env(scope: Scope) -> dict:
+    env = os.environ.copy()
+    proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        env[k] = proxy
+    env["NO_PROXY"] = env["no_proxy"] = ""
+    return env
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def points_from(url: str, method: str = "GET", body: str = "",
+                source: str = "crawl") -> list[InjectionPoint]:
+    """Derive injectable points from one endpoint (pure, testable).
+
+    Query-string params -> location 'query'. A urlencoded body -> 'body'. A URL
+    with no params still yields one bare point (the path itself can be the sink
+    for traversal/redirect checks). De-duplicated by (method, path, param, loc).
+    """
+    method = (method or "GET").upper()
+    parsed = urlparse(url)
+    base = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    seen: set = set()
+    out: list[InjectionPoint] = []
+
+    def add(p: InjectionPoint):
+        k = (p.method, base, p.param, p.location)
+        if k not in seen:
+            seen.add(k)
+            out.append(p)
+
+    q = parse_qsl(parsed.query, keep_blank_values=True)
+    for name, val in q:
+        add(InjectionPoint(method, url, name, "query", val, source))
+    if body:
+        for name, val in parse_qsl(body, keep_blank_values=True):
+            add(InjectionPoint(method, url, name, "body", val, source))
+    if not q and not body:
+        add(InjectionPoint(method, base, "", "path", "", source))
+    return out
+
+
+def _parse_line(obj: dict) -> Optional[tuple[str, str, str, str]]:
+    """Normalise one katana JSONL record -> (url, method, body, tag) or None."""
+    if not isinstance(obj, dict):
+        return None
+    req = obj.get("request") if isinstance(obj.get("request"), dict) else {}
+    url = req.get("endpoint") or req.get("url") or obj.get("endpoint") or obj.get("url")
+    if not url or not isinstance(url, str):
+        return None
+    method = (req.get("method") or obj.get("method") or "GET")
+    body = req.get("body") or ""
+    tag = (req.get("tag") or obj.get("tag") or "").lower()
+    return url, str(method), str(body), tag
+
+
+def crawl(target: str, scope: Scope, timeout: int = 180,
+          max_depth: int = 3, max_endpoints: int = 500) -> CrawlResult:
+    """Crawl `target` and return its in-scope attack surface. No payloads sent.
+
+    Raises ScopeError if the seed target itself is out of scope. A crawler that
+    is absent/errors/blocked yields an honest disclosure finding, not an empty
+    'clean' result.
+    """
+    ok, reason = scope.check(target)
+    if not ok:
+        raise ScopeError(f"katana.crawl refused seed '{target}': {reason}")
+
+    res = CrawlResult()
+    if not is_available():
+        res.ok = False
+        res.findings.append(Finding(
+            title="Attack surface NOT mapped — crawler unavailable",
+            target=target, source_tool="katana",
+            evidence={"type": "coverage", "stage": "crawl", "reason": "katana not installed"},
+            severity="informational", confidence=0.9, status="candidate",
+            description=("The DAST crawler (katana) is not installed, so the application's "
+                         "attack surface was NOT mapped. This is a coverage gap, not a clean "
+                         "result — install katana or set DRAG0N_KATANA_BIN to enable B2."),
+        ))
+        return res
+
+    proxy_url = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
+    cmd = [
+        _binary(), "-u", target, "-jsonl", "-silent", "-nc",
+        "-d", str(max_depth), "-proxy", proxy_url, "-timeout", str(timeout),
+    ]
+    rate = scope.limits.rate_limit_per_host
+    if rate:
+        cmd += ["-rl", str(rate)]
+
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False,
+            stdin=subprocess.DEVNULL, env=_proxy_env(scope),
+        )
+    except Exception as exc:
+        res.ok = False
+        res.findings.append(Finding(
+            title="Attack surface NOT mapped — crawler error",
+            target=target, source_tool="katana",
+            evidence={"type": "coverage", "stage": "crawl", "reason": str(exc)[:200]},
+            severity="informational", confidence=0.9, status="candidate",
+            description=(f"The crawler failed to run ({str(exc)[:160]}); the attack surface "
+                         f"was NOT mapped. Treat as a coverage gap, not a clean result."),
+        ))
+        return res
+
+    seen_urls: set = set()
+    capped = False
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        parsed = _parse_line(obj)
+        if parsed is None:
+            continue
+        url, method, body, _tag = parsed
+
+        in_scope, _why = scope.check(url)
+        if not in_scope:
+            res.out_of_scope_skipped += 1   # refused to follow — disclosed, never tested
+            continue
+        if url in seen_urls:
+            continue
+        if len(seen_urls) >= max_endpoints:
+            capped = True
+            continue
+        seen_urls.add(url)
+        res.endpoints.append(url)
+        for p in points_from(url, method, body):
+            if p not in res.points:
+                res.points.append(p)
+
+    res.reached = len(res.endpoints)
+
+    # A non-zero exit with nothing parsed = the crawl did not really run.
+    if proc.returncode != 0 and res.reached == 0:
+        res.ok = False
+        res.findings.append(Finding(
+            title="Attack surface NOT mapped — crawler exited with no usable output",
+            target=target, source_tool="katana",
+            evidence={"type": "coverage", "stage": "crawl",
+                      "exit": proc.returncode,
+                      "stderr": (proc.stderr or "")[:200]},
+            severity="informational", confidence=0.8, status="candidate",
+            description=("The crawler exited without usable output; the attack surface was "
+                         "NOT mapped. Coverage gap, not a clean result."),
+        ))
+        return res
+
+    # Coverage inventory — the surface itself, auditable, with what was refused.
+    params = sum(1 for p in res.points if p.param)
+    note = (f"Mapped {res.reached} in-scope endpoint(s) and {params} injectable "
+            f"parameter(s); refused {res.out_of_scope_skipped} out-of-scope URL(s) "
+            f"(observed, not followed).")
+    if capped:
+        note += f" Endpoint cap of {max_endpoints} reached — surface is partial."
+    res.findings.append(Finding(
+        title=f"Attack surface mapped: {res.reached} endpoint(s), {params} parameter(s)",
+        target=target, source_tool="katana",
+        evidence={"type": "attack-surface", "endpoints": res.reached,
+                  "parameters": params, "out_of_scope_skipped": res.out_of_scope_skipped,
+                  "depth": max_depth, "capped": capped},
+        severity="informational", confidence=0.9, status="candidate",
+        description=note,
+    ))
+    return res
