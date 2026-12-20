@@ -64,18 +64,54 @@ def _pt(url="https://example.invalid/item?q=1"):
     return [InjectionPoint("GET", url, "q", "query")]
 
 
-def test_runner_boolean_validated():
+def test_runner_boolean_validated_only_when_time_corroborates():
+    """Boolean differential AND a corroborating time-based delay -> validated."""
     def fake(method, url, **kw):
         v = _q(url)
+        if "SLEEP(3)" in v or "pg_sleep(3)" in v:
+            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=3.2, url=url)
+        if "SLEEP(0)" in v or "pg_sleep(0)" in v:
+            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
         if "AND 1=1" in v or "AND '1'='1" in v:
-            return Resp(status=200, body="WELCOME USER " + "x" * 900, url=url)   # TRUE ~ baseline
+            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
         if "AND 1=2" in v or "AND '1'='2" in v:
-            return Resp(status=200, body="no results", url=url)                  # FALSE differs
-        return Resp(status=200, body="WELCOME USER " + "x" * 900, url=url)       # baseline
-    res = blind.run_blind_sqli(_pt(), scope=None, send=fake)
+            return Resp(status=200, body="no results", elapsed=0.1, url=url)
+        return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
     hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
     assert hits and hits[0].status == "validated" and hits[0].evidence["subtype"] == "boolean"
+    assert "corroborated" in hits[0].evidence["note"]
     assert hits[0].evidence.get("poc") and hits[0].evidence.get("evidence_ids")
+
+
+def test_runner_boolean_without_time_is_downgraded_to_candidate():
+    """THE YCTP false-positive class: a boolean differential with NO time delay
+    (dynamic content / non-SQL handling) must be a candidate, never validated."""
+    def fake(method, url, **kw):
+        v = _q(url)
+        # the sleeps never actually delay -> not injectable
+        if "AND 1=1" in v or "AND '1'='1" in v:
+            return Resp(status=200, body="WELCOME " + "x" * 900, elapsed=0.1, url=url)
+        if "AND 1=2" in v or "AND '1'='2" in v:
+            return Resp(status=200, body="no results", elapsed=0.1, url=url)
+        return Resp(status=200, body="WELCOME " + "x" * 900, elapsed=0.1, url=url)
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
+    hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
+    assert hits and hits[0].status == "candidate"
+    assert "not corroborated" in hits[0].evidence["note"].lower()
+
+
+def test_runner_nondeterministic_endpoint_is_inconclusive():
+    """Live/changing data makes the baseline unstable -> boolean diff untrusted."""
+    import itertools
+    counter = itertools.count()
+
+    def fake(method, url, **kw):
+        n = next(counter)
+        return Resp(status=200, body="row" * (100 + n * 80), elapsed=0.1, url=url)  # grows each call
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
+    assert res.inconclusive >= 1
+    assert not [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
 
 
 def test_runner_time_based_validated_when_boolean_silent():

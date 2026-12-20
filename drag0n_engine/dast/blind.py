@@ -119,13 +119,51 @@ def _mk_finding(param: str, url: str, verdict: str, kind: str, note: str,
     )
 
 
+def _time_probe(p, send: Callable, delay: int, samples: int) -> tuple:
+    """Run the time-based contexts over one param. Returns (verdict, note, poc, nreq).
+
+    Stops at the first context that yields a non-'none' verdict. Pure of res —
+    the caller folds nreq into the request budget.
+    """
+    nreq = 0
+    for _name, d_tmpl, c_tmpl in _TIME_CONTEXTS:
+        base_lat, probe_lat, ctrl_lat = [], [], []
+        failed = False
+        for _ in range(samples):
+            rb = send("GET", with_query(p.url, p.param, "1"))
+            rp = send("GET", with_query(p.url, p.param, d_tmpl.format(v="1", d=delay)))
+            nreq += 2
+            if not (rb.ok and rp.ok):
+                failed = True
+                break
+            base_lat.append(rb.elapsed)
+            probe_lat.append(rp.elapsed)
+        if failed:
+            continue
+        rc = send("GET", with_query(p.url, p.param, c_tmpl.format(v="1")))
+        nreq += 1
+        if rc.ok:
+            ctrl_lat.append(rc.elapsed)
+        verdict, note = timing_confirms(base_lat, probe_lat, ctrl_lat, delay)
+        if verdict != "none":
+            poc = (f"delay GET {with_query(p.url, p.param, d_tmpl.format(v='1', d=delay))} "
+                   f"→ {probe_lat}s vs baseline {base_lat}s, control {ctrl_lat}s")
+            return verdict, note, poc, nreq
+    return "none", "", "", nreq
+
+
 def run_blind_sqli(points, scope, send: Callable, *, delay: int = 3, samples: int = 2,
                    max_requests: int = 400, allow_state_changing: bool = False) -> ActiveResult:
-    """Boolean- then time-based blind SQLi over query-param points.
+    """Boolean + time-based blind SQLi over query-param points, CORROBORATED.
 
-    Time-based (expensive, with real delays live) runs only where boolean didn't
-    already confirm the param, to bound cost. Non-query points are skipped (and
-    state-changing ones counted) exactly as the error-based runner does.
+    A boolean differential alone is NOT proof — it false-positives on
+    non-deterministic endpoints (live/changing data) and non-SQL handling. So:
+      1. Stability gate — the baseline is fetched twice; if it isn't stable, the
+         boolean differential can't be trusted and the param is inconclusive.
+      2. A boolean 'validated' is only kept as VALIDATED if a time-based probe
+         (a delay that cannot happen without SQL execution) corroborates it;
+         otherwise it is downgraded to a candidate labelled "not corroborated".
+    Time-based can also validate on its own where boolean stays silent.
     """
     res = ActiveResult()
 
@@ -140,73 +178,81 @@ def run_blind_sqli(points, scope, send: Callable, *, delay: int = 3, samples: in
             res.capped = True
             break
 
-        confirmed = False
         try:
-            # --- auth-wall gate: a 401/403 baseline means we can't test the
-            # endpoint's logic; record auth-required (NOT clean) and skip. ---
-            probe0 = send("GET", with_query(p.url, p.param, "1"))
+            # --- auth-wall gate (also baseline #1) ---
+            base1 = send("GET", with_query(p.url, p.param, "1"))
             res.requests_made += 1
-            if not probe0.ok:
+            if not base1.ok:
                 res.inconclusive += 1
                 continue
-            if is_auth_wall(probe0):
+            if is_auth_wall(base1):
                 res.auth_required += 1
                 continue
 
+            # --- stability gate: a non-deterministic endpoint (live/changing
+            # data) makes a boolean differential meaningless. Prove the baseline
+            # is stable before trusting any TRUE/FALSE difference. ---
+            base2 = send("GET", with_query(p.url, p.param, "1"))
+            res.requests_made += 1
+            if not base2.ok:
+                res.inconclusive += 1
+                continue
+            if not _same(base1, base2):
+                res.inconclusive += 1   # unstable — can't trust a boolean diff, not 'clean'
+                continue
+
             # --- boolean-based ---
+            bverdict, bnote, bpoc = "none", "", ""
             for _name, t_tmpl, f_tmpl in _BOOL_CONTEXTS:
-                if res.requests_made + 3 > max_requests:
+                if res.requests_made + 2 > max_requests:
                     res.capped = True
                     break
-                base = send("GET", with_query(p.url, p.param, "1"))
                 tr = send("GET", with_query(p.url, p.param, t_tmpl.format(v="1")))
                 fr = send("GET", with_query(p.url, p.param, f_tmpl.format(v="1")))
-                res.requests_made += 3
-                if not (base.ok and tr.ok and fr.ok):
+                res.requests_made += 2
+                if not (tr.ok and fr.ok):
                     res.inconclusive += 1
                     continue
-                verdict, note = boolean_verdict(base, tr, fr)
-                if verdict != "none":
-                    res.tested += 1
-                    poc = (f"TRUE  GET {with_query(p.url, p.param, t_tmpl.format(v='1'))}\n"
-                           f"FALSE GET {with_query(p.url, p.param, f_tmpl.format(v='1'))}")
-                    res.findings.append(_mk_finding(p.param, p.url, verdict, "boolean", note, poc))
-                    if verdict == "validated":
-                        confirmed = True
+                v, n = boolean_verdict(base1, tr, fr)
+                if v != "none":
+                    bverdict, bnote = v, n
+                    bpoc = (f"TRUE  GET {with_query(p.url, p.param, t_tmpl.format(v='1'))}\n"
+                            f"FALSE GET {with_query(p.url, p.param, f_tmpl.format(v='1'))}")
                     break
 
-            # --- time-based (only if boolean didn't confirm) ---
-            if not confirmed:
-                for _name, d_tmpl, c_tmpl in _TIME_CONTEXTS:
-                    need = 2 * samples + 1
-                    if res.requests_made + need > max_requests:
-                        res.capped = True
-                        break
-                    base_lat, probe_lat, ctrl_lat = [], [], []
-                    failed = False
-                    for _ in range(samples):
-                        rb = send("GET", with_query(p.url, p.param, "1"))
-                        rp = send("GET", with_query(p.url, p.param, d_tmpl.format(v="1", d=delay)))
-                        res.requests_made += 2
-                        if not (rb.ok and rp.ok):
-                            failed = True
-                            break
-                        base_lat.append(rb.elapsed)
-                        probe_lat.append(rp.elapsed)
-                    if failed:
-                        res.inconclusive += 1
-                        continue
-                    rc = send("GET", with_query(p.url, p.param, c_tmpl.format(v="1")))
-                    res.requests_made += 1
-                    if rc.ok:
-                        ctrl_lat.append(rc.elapsed)
-                    verdict, note = timing_confirms(base_lat, probe_lat, ctrl_lat, delay)
-                    if verdict != "none":
+            if bverdict == "validated":
+                # CORROBORATE: a boolean 'validated' is only trustworthy if a
+                # time-based delay confirms it. Otherwise downgrade to candidate.
+                if res.requests_made + (2 * samples + 1) <= max_requests:
+                    tv, tn, tpoc, nreq = _time_probe(p, send, delay, samples)
+                    res.requests_made += nreq
+                    res.tested += 1
+                    if tv == "validated":
+                        res.findings.append(_mk_finding(
+                            p.param, p.url, "validated", "boolean",
+                            bnote + "; corroborated by a time-based delay", bpoc + "\n" + tpoc))
+                    else:
+                        res.findings.append(_mk_finding(
+                            p.param, p.url, "candidate", "boolean",
+                            bnote + "; NOT corroborated by a time-based probe — unconfirmed, "
+                            "likely a false positive (dynamic content / non-SQL handling)", bpoc))
+                else:
+                    res.capped = True
+                    res.tested += 1
+                    res.findings.append(_mk_finding(
+                        p.param, p.url, "candidate", "boolean",
+                        bnote + "; time-based corroboration skipped (budget) — unconfirmed", bpoc))
+            elif bverdict == "candidate":
+                res.tested += 1
+                res.findings.append(_mk_finding(p.param, p.url, "candidate", "boolean", bnote, bpoc))
+            else:
+                # boolean silent -> try time-based on its own
+                if res.requests_made + (2 * samples + 1) <= max_requests:
+                    tv, tn, tpoc, nreq = _time_probe(p, send, delay, samples)
+                    res.requests_made += nreq
+                    if tv != "none":
                         res.tested += 1
-                        poc = (f"delay GET {with_query(p.url, p.param, d_tmpl.format(v='1', d=delay))} "
-                               f"→ {probe_lat}s vs baseline {base_lat}s, control {ctrl_lat}s")
-                        res.findings.append(_mk_finding(p.param, p.url, verdict, "time", note, poc))
-                        break
+                        res.findings.append(_mk_finding(p.param, p.url, tv, "time", tn, tpoc))
         except ScopeError:
             res.inconclusive += 1
             continue
