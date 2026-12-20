@@ -1214,73 +1214,17 @@ def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> N
             console.print(f"  [dim]... and {len(params) - 40} more[/]")
 
 
-@main.command("dast")
-@click.argument("target")
-@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
-              help="Path to engagement scope YAML file.")
-@click.option("--depth", default=3, show_default=True, type=int, help="Crawl depth.")
-@click.option("--max-endpoints", default=500, show_default=True, type=int,
-              help="Cap on in-scope endpoints crawled.")
-@click.option("--max-requests", default=500, show_default=True, type=int,
-              help="Cap on active-check requests (coverage marked partial if hit).")
-@click.option("--confirm-state-changing", is_flag=True, default=False,
-              help="Allow checks on state-changing (POST/body) points. Requires the "
-                   "scope to also permit it; off by default. Use only on targets you own.")
-@click.option("--auth-cookie", default="", help="Cookie header for an authenticated scan "
-              "(e.g. 'session=abc; csrf=xyz'). Prefer $DRAG0N_AUTH_COOKIE to keep it out "
-              "of shell history. Credential is never logged or written to findings.")
-@click.option("--auth-bearer", default="", help="Bearer token for an authenticated scan "
-              "(sent as 'Authorization: Bearer ...'). Prefer $DRAG0N_AUTH_BEARER.")
-@click.option("--auth-header", "auth_headers", multiple=True,
-              help="Extra 'Header: value' for an authenticated scan (repeatable).")
-@click.option("--auth2-cookie", default="", help="Cookie for a SECOND identity, enabling "
-              "the IDOR/access-control check (B sees A's resource?). Prefer $DRAG0N_AUTH2_COOKIE.")
-@click.option("--auth2-bearer", default="", help="Bearer token for the second identity "
-              "(prefer $DRAG0N_AUTH2_BEARER).")
-@click.option("--auth2-header", "auth2_headers", multiple=True,
-              help="Extra 'Header: value' for the second identity (repeatable).")
-def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
-             max_requests: int, confirm_state_changing: bool,
-             auth_cookie: str, auth_bearer: str, auth_headers,
-             auth2_cookie: str, auth2_bearer: str, auth2_headers) -> None:
-    """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
-
-    Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
-    its in-scope query parameters. Detection-only: inert XSS markers and an
-    error-eliciting single quote — nothing that reads or changes data, no evasion.
-    candidate→validated only on reproducible proof; blocked/errored probes are
-    reported as inconclusive, never 'clean'."""
+def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
+                  depth, max_endpoints, max_requests, headless):
+    """Run the crawl + active checks (inside the proxy context if one is active)."""
     from .adapters import katana
     from .dast.active import run_active_checks
     from .dast.blind import run_blind_sqli
-    from .dast.http import identity_headers, make_sender
-
-    sc = _load_scope(scope_path)
-
-    # Authenticated scan (B2.4a): env vars take precedence to keep creds out of
-    # shell history. Headers are passed to the crawler + sender, never logged.
-    auth = identity_headers(
-        cookie=os.getenv("DRAG0N_AUTH_COOKIE", auth_cookie),
-        bearer=os.getenv("DRAG0N_AUTH_BEARER", auth_bearer),
-        header_list=list(auth_headers),
-    )
-    authed = bool(auth)
-    auth2 = identity_headers(
-        cookie=os.getenv("DRAG0N_AUTH2_COOKIE", auth2_cookie),
-        bearer=os.getenv("DRAG0N_AUTH2_BEARER", auth2_bearer),
-        header_list=list(auth2_headers),
-    )
-
-    # state-changing requires BOTH the CLI flag AND the scope to allow it
-    allow_sc = bool(confirm_state_changing and getattr(sc.exploitation, "allow_state_changing", False)) \
-        if hasattr(sc, "exploitation") else False
-    if confirm_state_changing and not allow_sc:
-        console.print("[yellow]--confirm-state-changing ignored:[/] scope does not set "
-                      "allow_state_changing. Testing safe methods only.")
+    from .dast.http import make_sender
 
     try:
         crawl = katana.crawl(target, sc, max_depth=depth, max_endpoints=max_endpoints,
-                             headers=auth or None)
+                             headers=auth or None, headless=headless)
     except ScopeError as e:
         err.print(f"[bold red]Scope error:[/] {e}")
         sys.exit(2)
@@ -1337,6 +1281,93 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     if not vulns:
         console.print("  [dim]no injection signals on tested parameters "
                       "(abstentions above are NOT clean results)[/]")
+
+
+@main.command("dast")
+@click.argument("target")
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+@click.option("--depth", default=3, show_default=True, type=int, help="Crawl depth.")
+@click.option("--max-endpoints", default=500, show_default=True, type=int,
+              help="Cap on in-scope endpoints crawled.")
+@click.option("--max-requests", default=500, show_default=True, type=int,
+              help="Cap on active-check requests (coverage marked partial if hit).")
+@click.option("--confirm-state-changing", is_flag=True, default=False,
+              help="Allow checks on state-changing (POST/body) points. Requires the "
+                   "scope to also permit it; off by default. Use only on targets you own.")
+@click.option("--auth-cookie", default="", help="Cookie header for an authenticated scan "
+              "(e.g. 'session=abc; csrf=xyz'). Prefer $DRAG0N_AUTH_COOKIE to keep it out "
+              "of shell history. Credential is never logged or written to findings.")
+@click.option("--auth-bearer", default="", help="Bearer token for an authenticated scan "
+              "(sent as 'Authorization: Bearer ...'). Prefer $DRAG0N_AUTH_BEARER.")
+@click.option("--auth-header", "auth_headers", multiple=True,
+              help="Extra 'Header: value' for an authenticated scan (repeatable).")
+@click.option("--auth2-cookie", default="", help="Cookie for a SECOND identity, enabling "
+              "the IDOR/access-control check (B sees A's resource?). Prefer $DRAG0N_AUTH2_COOKIE.")
+@click.option("--auth2-bearer", default="", help="Bearer token for the second identity "
+              "(prefer $DRAG0N_AUTH2_BEARER).")
+@click.option("--auth2-header", "auth2_headers", multiple=True,
+              help="Extra 'Header: value' for the second identity (repeatable).")
+@click.option("--headless", is_flag=True, default=False,
+              help="Render JavaScript with a headless browser while crawling (needs "
+                   "Chromium). Finds more surface on single-page apps / SPAs, slower.")
+@click.option("--proxy", "proxy_mode", type=click.Choice(["auto", "none"]), default="none",
+              show_default=True,
+              help="'auto' starts the scope-enforcing proxy for you for this run (one "
+                   "command, no separate terminal). 'none' uses $DRAG0N_HTTP_PROXY / a "
+                   "proxy you started yourself.")
+def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
+             max_requests: int, confirm_state_changing: bool,
+             auth_cookie: str, auth_bearer: str, auth_headers,
+             auth2_cookie: str, auth2_bearer: str, auth2_headers,
+             headless: bool, proxy_mode: str) -> None:
+    """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
+
+    Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
+    its in-scope query parameters. Detection-only: inert XSS markers and an
+    error-eliciting single quote — nothing that reads or changes data, no evasion.
+    candidate→validated only on reproducible proof; blocked/errored probes are
+    reported as inconclusive, never 'clean'."""
+    from .adapters import katana
+    from .dast.active import run_active_checks
+    from .dast.blind import run_blind_sqli
+    from .dast.http import identity_headers, make_sender
+
+    sc = _load_scope(scope_path)
+
+    # Authenticated scan (B2.4a): env vars take precedence to keep creds out of
+    # shell history. Headers are passed to the crawler + sender, never logged.
+    auth = identity_headers(
+        cookie=os.getenv("DRAG0N_AUTH_COOKIE", auth_cookie),
+        bearer=os.getenv("DRAG0N_AUTH_BEARER", auth_bearer),
+        header_list=list(auth_headers),
+    )
+    authed = bool(auth)
+    auth2 = identity_headers(
+        cookie=os.getenv("DRAG0N_AUTH2_COOKIE", auth2_cookie),
+        bearer=os.getenv("DRAG0N_AUTH2_BEARER", auth2_bearer),
+        header_list=list(auth2_headers),
+    )
+
+    # state-changing requires BOTH the CLI flag AND the scope to allow it
+    allow_sc = bool(confirm_state_changing and getattr(sc.exploitation, "allow_state_changing", False)) \
+        if hasattr(sc, "exploitation") else False
+    if confirm_state_changing and not allow_sc:
+        console.print("[yellow]--confirm-state-changing ignored:[/] scope does not set "
+                      "allow_state_changing. Testing safe methods only.")
+
+    # --proxy auto: start the scope-enforcing proxy for this run (one command).
+    import contextlib as _ctx
+    import tempfile as _tmp
+    if proxy_mode == "auto":
+        from .autoproxy import scope_proxy_process
+        _proxy_cm = scope_proxy_process(sc, _tmp.mkdtemp(prefix="drag0n-dast-"),
+                                        on_event=lambda m: console.print(f"[dim]{m}[/]"))
+    else:
+        _proxy_cm = _ctx.nullcontext()
+    with _proxy_cm:
+        _execute_dast(target, sc, auth, authed, auth2, allow_sc,
+                      depth, max_endpoints, max_requests, headless)
 
 
 @main.command("tui")

@@ -97,3 +97,23 @@ def test_crawl_endpoint_cap_marks_partial(scope, monkeypatch, tmp_path):
     surf = [f for f in res.findings if f.evidence.get("type") == "attack-surface"][0]
     assert surf.evidence["capped"] is True
     assert "partial" in surf.description.lower()
+
+
+# --- B2.6: SPA-aware crawl flags + headless --------------------------------
+
+def test_build_cmd_enables_js_crawl_and_known_files():
+    c = katana._build_cmd("http://h", "http://127.0.0.1:8899", 3, 180, 5, None, headless=False)
+    assert "-jc" in c                          # JS crawling (SPA/REST surface)
+    assert c[c.index("-kf") + 1] == "all"      # known files
+    assert "-headless" not in c                # off by default
+
+
+def test_build_cmd_headless_adds_sandbox_flag():
+    c = katana._build_cmd("http://h", "http://127.0.0.1:8899", 3, 180, 5, None, headless=True)
+    assert "-headless" in c and "-no-sandbox" in c
+
+
+def test_build_cmd_passes_auth_headers():
+    c = katana._build_cmd("http://h", "http://127.0.0.1:8899", 3, 180, 5,
+                          {"Cookie": "s=1"}, headless=False)
+    assert "-H" in c and "Cookie: s=1" in c

@@ -127,9 +127,35 @@ def _parse_line(obj: dict) -> Optional[tuple[str, str, str, str]]:
     return url, str(method), str(body), tag
 
 
+def _build_cmd(target: str, proxy_url: str, max_depth: int, timeout: int,
+               rate: int, headers: Optional[dict], headless: bool,
+               js_crawl: bool = True, known_files: bool = True) -> list:
+    """Assemble the katana command (pure, so flag choices are unit-tested).
+
+    js_crawl (-jc) parses JavaScript for endpoints WITHOUT a browser — essential
+    for SPAs/REST APIs (e.g. Juice Shop), where a plain crawl sees only the shell
+    page. known_files (-kf all) pulls robots.txt/sitemap. headless (-headless)
+    renders JS routes via Chromium (-no-sandbox for running as root on Kali) —
+    heavier, opt-in, finds even more SPA surface.
+    """
+    cmd = [_binary(), "-u", target, "-jsonl", "-silent", "-nc",
+           "-d", str(max_depth), "-proxy", proxy_url, "-timeout", str(timeout)]
+    if js_crawl:
+        cmd += ["-jc"]
+    if known_files:
+        cmd += ["-kf", "all"]
+    if headless:
+        cmd += ["-headless", "-no-sandbox"]
+    if rate:
+        cmd += ["-rl", str(rate)]
+    for k, v in (headers or {}).items():
+        cmd += ["-H", f"{k}: {v}"]   # authenticated crawl; creds go to katana only
+    return cmd
+
+
 def crawl(target: str, scope: Scope, timeout: int = 180,
           max_depth: int = 3, max_endpoints: int = 500,
-          headers: Optional[dict] = None) -> CrawlResult:
+          headers: Optional[dict] = None, headless: bool = False) -> CrawlResult:
     """Crawl `target` and return its in-scope attack surface. No payloads sent.
 
     Raises ScopeError if the seed target itself is out of scope. A crawler that
@@ -156,15 +182,8 @@ def crawl(target: str, scope: Scope, timeout: int = 180,
         return res
 
     proxy_url = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
-    cmd = [
-        _binary(), "-u", target, "-jsonl", "-silent", "-nc",
-        "-d", str(max_depth), "-proxy", proxy_url, "-timeout", str(timeout),
-    ]
-    rate = scope.limits.rate_limit_per_host
-    if rate:
-        cmd += ["-rl", str(rate)]
-    for k, v in (headers or {}).items():
-        cmd += ["-H", f"{k}: {v}"]   # authenticated crawl; creds go to katana only
+    cmd = _build_cmd(target, proxy_url, max_depth, timeout,
+                     scope.limits.rate_limit_per_host, headers, headless)
 
     try:
         proc = subprocess.run(
