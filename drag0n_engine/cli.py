@@ -1214,6 +1214,76 @@ def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> N
             console.print(f"  [dim]... and {len(params) - 40} more[/]")
 
 
+@main.command("dast")
+@click.argument("target")
+@click.option("--scope", "scope_path", default="scope.yaml", show_default=True,
+              help="Path to engagement scope YAML file.")
+@click.option("--depth", default=3, show_default=True, type=int, help="Crawl depth.")
+@click.option("--max-endpoints", default=500, show_default=True, type=int,
+              help="Cap on in-scope endpoints crawled.")
+@click.option("--max-requests", default=500, show_default=True, type=int,
+              help="Cap on active-check requests (coverage marked partial if hit).")
+@click.option("--confirm-state-changing", is_flag=True, default=False,
+              help="Allow checks on state-changing (POST/body) points. Requires the "
+                   "scope to also permit it; off by default. Use only on targets you own.")
+def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
+             max_requests: int, confirm_state_changing: bool) -> None:
+    """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
+
+    Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
+    its in-scope query parameters. Detection-only: inert XSS markers and an
+    error-eliciting single quote — nothing that reads or changes data, no evasion.
+    candidate→validated only on reproducible proof; blocked/errored probes are
+    reported as inconclusive, never 'clean'."""
+    from .adapters import katana
+    from .dast.active import run_active_checks
+    from .dast.http import make_sender
+
+    sc = _load_scope(scope_path)
+
+    # state-changing requires BOTH the CLI flag AND the scope to allow it
+    allow_sc = bool(confirm_state_changing and getattr(sc.exploitation, "allow_state_changing", False)) \
+        if hasattr(sc, "exploitation") else False
+    if confirm_state_changing and not allow_sc:
+        console.print("[yellow]--confirm-state-changing ignored:[/] scope does not set "
+                      "allow_state_changing. Testing safe methods only.")
+
+    try:
+        crawl = katana.crawl(target, sc, max_depth=depth, max_endpoints=max_endpoints)
+    except ScopeError as e:
+        err.print(f"[bold red]Scope error:[/] {e}")
+        sys.exit(2)
+    if not crawl.ok:
+        for f in crawl.findings:
+            console.print(f"[yellow]⚠ {f.title}[/]\n  [dim]{f.description}[/]")
+        sys.exit(1)
+
+    params = [p for p in crawl.points if p.param]
+    console.print(f"[bold]dast[/] {target}: surface = {crawl.reached} endpoint(s), "
+                  f"{len(params)} parameter(s); {crawl.out_of_scope_skipped} out-of-scope refused")
+
+    send = make_sender(sc)
+    res = run_active_checks(crawl.points, sc, send,
+                            max_requests=max_requests, allow_state_changing=allow_sc)
+
+    vulns = [f for f in res.findings if f.evidence.get("type", "").startswith("dast-")]
+    validated = [f for f in vulns if f.status == "validated"]
+    console.print(f"[bold]active checks:[/] [red]{len(validated)} validated[/], "
+                  f"{len(vulns) - len(validated)} candidate(s); "
+                  f"{res.inconclusive} inconclusive, "
+                  f"{res.skipped_state_changing} state-changing skipped"
+                  + (" [yellow](budget hit — partial)[/]" if res.capped else ""))
+    for f in sorted(vulns, key=lambda x: 0 if x.status == "validated" else 1):
+        tag = "[red]VALIDATED[/]" if f.status == "validated" else "[yellow]candidate[/]"
+        console.print(f"  {tag} [{f.severity}] {f.title}")
+        console.print(f"    [dim]{f.target}[/]")
+        if f.evidence.get("poc"):
+            console.print(f"    [dim]poc: {f.evidence['poc']}[/]")
+    if not vulns:
+        console.print("  [dim]no injection signals on tested parameters "
+                      "(abstentions above are NOT clean results)[/]")
+
+
 @main.command("tui")
 @click.option("--runs-dir", "runs_dir", default="runs", show_default=True,
               help="Directory of run folders to browse.")

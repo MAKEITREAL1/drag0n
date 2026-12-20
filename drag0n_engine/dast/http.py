@@ -1,0 +1,101 @@
+"""Scope-gated HTTP sender for DAST active checks.
+
+The one place active checks reach the network. It enforces, on EVERY request:
+
+  * scope — ``scope.check(url)`` must pass, or the request is refused (defense in
+    depth: surface points are already in-scope, but a check must never be able to
+    reach off-scope even by constructing a URL);
+  * method — only GET/HEAD/OPTIONS unless ``allow_state_changing`` is explicitly
+    passed (which the engine only sets when scope + CLI gates are all on);
+  * rate — one request per ``1/rate_limit_per_host`` seconds, so a run stays polite.
+
+A failed request (network error, blocked, timeout) returns a Resp with
+``ok=False`` and a reason — NEVER an exception that a caller might read as "no
+finding". The caller turns that into an honest "inconclusive / not tested".
+
+The sender is a plain callable so tests inject a fake responder and never touch
+the network.
+"""
+from __future__ import annotations
+
+import os
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Optional
+from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
+
+from ..scope import Scope, ScopeError
+
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+@dataclass
+class Resp:
+    status: int = 0
+    headers: dict = field(default_factory=dict)
+    body: str = ""
+    elapsed: float = 0.0
+    url: str = ""
+    ok: bool = True        # False => request did not complete; treat as abstain
+    error: str = ""
+
+    @property
+    def content_type(self) -> str:
+        return str(self.headers.get("Content-Type", self.headers.get("content-type", ""))).lower()
+
+
+def with_query(url: str, param: str, value: str) -> str:
+    """Return `url` with `param` set to `value` in its query string (pure)."""
+    parts = urlparse(url)
+    q = dict(parse_qsl(parts.query, keep_blank_values=True))
+    q[param] = value
+    return urlunparse(parts._replace(query=urlencode(q)))
+
+
+def make_sender(scope: Scope, timeout: int = 15):
+    """Build the default sender (urllib through the scope proxy, rate-limited)."""
+    proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
+    handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    opener = urllib.request.build_opener(handler)
+    rate = max(1, int(getattr(scope.limits, "rate_limit_per_host", 5) or 5))
+    min_interval = 1.0 / rate
+    last = {"t": 0.0}
+
+    def send(method: str, url: str, *, headers: Optional[dict] = None,
+             data: Optional[bytes] = None, allow_state_changing: bool = False) -> Resp:
+        ok, reason = scope.check(url)
+        if not ok:
+            raise ScopeError(f"DAST sender refused out-of-scope URL '{url}': {reason}")
+        m = (method or "GET").upper()
+        if m not in _SAFE_METHODS and not allow_state_changing:
+            raise ValueError(f"DAST sender refused state-changing method {m} (gate off)")
+
+        wait = min_interval - (time.monotonic() - last["t"])
+        if wait > 0:
+            time.sleep(wait)
+        last["t"] = time.monotonic()
+
+        req = urllib.request.Request(url, method=m, data=data, headers=headers or {})
+        t0 = time.monotonic()
+        try:
+            with opener.open(req, timeout=timeout) as fh:
+                raw = fh.read(2_000_000)   # cap body; we only need signatures/markers
+                body = raw.decode("utf-8", "replace")
+                return Resp(status=fh.status, headers=dict(fh.headers), body=body,
+                            elapsed=time.monotonic() - t0, url=url, ok=True)
+        except urllib.error.HTTPError as e:
+            # An HTTP error status is still a real response we can analyze.
+            body = ""
+            try:
+                body = e.read(2_000_000).decode("utf-8", "replace")
+            except Exception:
+                pass
+            return Resp(status=e.code, headers=dict(e.headers or {}), body=body,
+                        elapsed=time.monotonic() - t0, url=url, ok=True)
+        except Exception as e:                      # network/timeout/blocked -> abstain
+            return Resp(url=url, ok=False, error=str(e)[:200],
+                        elapsed=time.monotonic() - t0)
+
+    return send
