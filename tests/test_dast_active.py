@@ -214,9 +214,17 @@ def test_direct_sender_still_scope_gates():
 def test_is_auth_wall():
     assert active.is_auth_wall(Resp(status=401, body='{"detail":"Not authenticated"}'))
     assert active.is_auth_wall(Resp(status=403, body="forbidden"))
-    assert active.is_auth_wall(Resp(status=302, body=""))
-    assert active.is_auth_wall(Resp(status=200, body="Please log in"))
+    # status-based ONLY: a 200 is never a wall, whatever words it contains
     assert not active.is_auth_wall(Resp(status=200, body="here are your results"))
+    assert not active.is_auth_wall(Resp(status=200, body="Please log in"))
+
+
+def test_is_auth_wall_does_not_flag_security_content():
+    """Regression: YCTP (a security platform) serves 200s full of 'token',
+    'credentials', 'login' as legitimate content — these must NOT read as walls."""
+    body = ("Lesson 3: how JWT tokens work. Never log your credentials. "
+            "Unauthorized access and login security basics.")
+    assert not active.is_auth_wall(Resp(status=200, body=body))
 
 
 def test_runner_auth_wall_not_counted_clean():

@@ -112,21 +112,17 @@ class ActiveResult:
     capped: bool = False
 
 
-_AUTH_HINTS = ("not authenticated", "unauthorized", "forbidden", "login required",
-               "please log in", "sign in", "token", "credentials")
-
-
 def is_auth_wall(r) -> bool:
-    """True if a response is an authentication/authorization wall rather than a
-    real resource — so probing it tests nothing. A 401/403, a redirect, or an
-    auth-ish body. Such a param must read as 'not tested (auth required)', never
-    as 'clean', because we never reached the endpoint's actual logic.
+    """True if a response is an authentication/authorization wall — so probing it
+    tests nothing, and it must read as 'not tested (auth required)', never 'clean'.
+
+    STATUS-BASED ONLY (401/403). Body-text matching ('token', 'login', …) was
+    tried and removed: it false-positives badly on legitimate content, and
+    CATASTROPHICALLY on a security-training platform whose pages are full of that
+    vocabulary (every authenticated 200 would be mis-flagged as a wall). A 200 is
+    a real response regardless of the words in it.
     """
-    status = getattr(r, "status", 0)
-    if status in (401, 403) or (300 <= status < 400):
-        return True
-    head = (getattr(r, "body", "") or "")[:400].lower()
-    return any(h in head for h in _AUTH_HINTS)
+    return getattr(r, "status", 0) in (401, 403)
 
 
 def _sev_for(verdict: str) -> tuple[str, float, str]:
