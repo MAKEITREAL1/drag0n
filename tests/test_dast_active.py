@@ -141,3 +141,60 @@ def test_sender_refuses_state_changing_when_gate_off():
 def test_with_query_sets_param():
     assert "q=42" in with_query("https://h/s?q=1&x=2", "q", "42")
     assert "x=2" in with_query("https://h/s?q=1&x=2", "q", "42")
+
+
+# --- B2.4a: authenticated session support ----------------------------------
+
+from drag0n_engine.dast.http import identity_headers  # noqa: E402
+
+
+def test_identity_headers_assembly():
+    assert identity_headers(cookie="session=abc") == {"Cookie": "session=abc"}
+    assert identity_headers(bearer="TOK") == {"Authorization": "Bearer TOK"}
+    assert identity_headers(header_list=["X-Api-Key: k", "nocolon", "Y: z"]) == \
+        {"X-Api-Key": "k", "Y": "z"}
+    assert identity_headers() == {}
+
+
+class _FakeResp:
+    def __init__(self, status=200, body=b"ok"):
+        self.status = status
+        self._b = body
+        self.headers = {"Content-Type": "text/html"}
+    def read(self, n=-1):
+        return self._b
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
+class _CapturingOpener:
+    """Fake opener that records the Request it was given."""
+    def __init__(self):
+        self.seen = []
+    def open(self, req, timeout=None):
+        self.seen.append(req)
+        return _FakeResp()
+
+
+def test_sender_injects_identity_headers_on_every_request():
+    fake = _CapturingOpener()
+    send = make_sender(_AllowScope(), extra_headers={"Cookie": "session=abc"}, opener=fake)
+    send("GET", "https://example.invalid/a")
+    send("GET", "https://example.invalid/b", headers={"X-Extra": "1"})
+    # identity header present on both requests (urllib capitalizes keys)
+    assert all(r.get_header("Cookie") == "session=abc" for r in fake.seen)
+    # per-request header merged too (look case-insensitively)
+    vals = {k.lower(): v for k, v in fake.seen[1].headers.items()}
+    assert vals.get("x-extra") == "1"
+
+
+def test_sender_still_gates_scope_and_method_when_authed():
+    fake = _CapturingOpener()
+    send = make_sender(_AllowScope(), extra_headers={"Cookie": "s=1"}, opener=fake)
+    with pytest.raises(ScopeError):
+        send("GET", "https://google.com/")           # off-scope still refused
+    with pytest.raises(ValueError):
+        send("POST", "https://example.invalid/x")    # state-changing still gated
+    assert fake.seen == []                            # neither reached the opener

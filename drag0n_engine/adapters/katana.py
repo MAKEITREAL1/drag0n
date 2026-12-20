@@ -128,12 +128,14 @@ def _parse_line(obj: dict) -> Optional[tuple[str, str, str, str]]:
 
 
 def crawl(target: str, scope: Scope, timeout: int = 180,
-          max_depth: int = 3, max_endpoints: int = 500) -> CrawlResult:
+          max_depth: int = 3, max_endpoints: int = 500,
+          headers: Optional[dict] = None) -> CrawlResult:
     """Crawl `target` and return its in-scope attack surface. No payloads sent.
 
     Raises ScopeError if the seed target itself is out of scope. A crawler that
     is absent/errors/blocked yields an honest disclosure finding, not an empty
-    'clean' result.
+    'clean' result. `headers` (e.g. an auth Cookie/Authorization) make the crawl
+    run authenticated — credentials are passed to katana only, never recorded.
     """
     ok, reason = scope.check(target)
     if not ok:
@@ -161,6 +163,8 @@ def crawl(target: str, scope: Scope, timeout: int = 180,
     rate = scope.limits.rate_limit_per_host
     if rate:
         cmd += ["-rl", str(rate)]
+    for k, v in (headers or {}).items():
+        cmd += ["-H", f"{k}: {v}"]   # authenticated crawl; creds go to katana only
 
     try:
         proc = subprocess.run(

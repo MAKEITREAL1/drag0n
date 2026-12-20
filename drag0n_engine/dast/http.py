@@ -54,11 +54,40 @@ def with_query(url: str, param: str, value: str) -> str:
     return urlunparse(parts._replace(query=urlencode(q)))
 
 
-def make_sender(scope: Scope, timeout: int = 15):
-    """Build the default sender (urllib through the scope proxy, rate-limited)."""
+def identity_headers(cookie: str = "", bearer: str = "",
+                     header_list: Optional[list] = None) -> dict:
+    """Assemble auth headers for an identity (pure, testable).
+
+    cookie -> 'Cookie'; bearer -> 'Authorization: Bearer ...'; each 'K: V' in
+    header_list -> that header. These are CREDENTIALS: the sender holds them in
+    memory only; they are never written into a finding, report, or log.
+    """
+    h: dict = {}
+    if cookie.strip():
+        h["Cookie"] = cookie.strip()
+    if bearer.strip():
+        h["Authorization"] = f"Bearer {bearer.strip()}"
+    for item in (header_list or []):
+        if ":" in item:
+            k, v = item.split(":", 1)
+            if k.strip():
+                h[k.strip()] = v.strip()
+    return h
+
+
+def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] = None,
+                opener=None):
+    """Build the default sender (urllib through the scope proxy, rate-limited).
+
+    extra_headers (e.g. an authenticated identity's Cookie/Authorization) are
+    merged into every request, so an authenticated scan runs as that identity.
+    opener is injectable for tests; the default routes through the scope proxy.
+    """
     proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
-    handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-    opener = urllib.request.build_opener(handler)
+    if opener is None:
+        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        opener = urllib.request.build_opener(handler)
+    base_headers = dict(extra_headers or {})
     rate = max(1, int(getattr(scope.limits, "rate_limit_per_host", 5) or 5))
     min_interval = 1.0 / rate
     last = {"t": 0.0}
@@ -77,7 +106,9 @@ def make_sender(scope: Scope, timeout: int = 15):
             time.sleep(wait)
         last["t"] = time.monotonic()
 
-        req = urllib.request.Request(url, method=m, data=data, headers=headers or {})
+        merged = dict(base_headers)
+        merged.update(headers or {})   # per-request headers win over identity defaults
+        req = urllib.request.Request(url, method=m, data=data, headers=merged)
         t0 = time.monotonic()
         try:
             with opener.open(req, timeout=timeout) as fh:

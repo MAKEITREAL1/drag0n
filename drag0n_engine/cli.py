@@ -1226,8 +1226,16 @@ def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> N
 @click.option("--confirm-state-changing", is_flag=True, default=False,
               help="Allow checks on state-changing (POST/body) points. Requires the "
                    "scope to also permit it; off by default. Use only on targets you own.")
+@click.option("--auth-cookie", default="", help="Cookie header for an authenticated scan "
+              "(e.g. 'session=abc; csrf=xyz'). Prefer $DRAG0N_AUTH_COOKIE to keep it out "
+              "of shell history. Credential is never logged or written to findings.")
+@click.option("--auth-bearer", default="", help="Bearer token for an authenticated scan "
+              "(sent as 'Authorization: Bearer ...'). Prefer $DRAG0N_AUTH_BEARER.")
+@click.option("--auth-header", "auth_headers", multiple=True,
+              help="Extra 'Header: value' for an authenticated scan (repeatable).")
 def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
-             max_requests: int, confirm_state_changing: bool) -> None:
+             max_requests: int, confirm_state_changing: bool,
+             auth_cookie: str, auth_bearer: str, auth_headers) -> None:
     """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
 
     Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
@@ -1238,9 +1246,18 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     from .adapters import katana
     from .dast.active import run_active_checks
     from .dast.blind import run_blind_sqli
-    from .dast.http import make_sender
+    from .dast.http import identity_headers, make_sender
 
     sc = _load_scope(scope_path)
+
+    # Authenticated scan (B2.4a): env vars take precedence to keep creds out of
+    # shell history. Headers are passed to the crawler + sender, never logged.
+    auth = identity_headers(
+        cookie=os.getenv("DRAG0N_AUTH_COOKIE", auth_cookie),
+        bearer=os.getenv("DRAG0N_AUTH_BEARER", auth_bearer),
+        header_list=list(auth_headers),
+    )
+    authed = bool(auth)
 
     # state-changing requires BOTH the CLI flag AND the scope to allow it
     allow_sc = bool(confirm_state_changing and getattr(sc.exploitation, "allow_state_changing", False)) \
@@ -1250,7 +1267,8 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
                       "allow_state_changing. Testing safe methods only.")
 
     try:
-        crawl = katana.crawl(target, sc, max_depth=depth, max_endpoints=max_endpoints)
+        crawl = katana.crawl(target, sc, max_depth=depth, max_endpoints=max_endpoints,
+                             headers=auth or None)
     except ScopeError as e:
         err.print(f"[bold red]Scope error:[/] {e}")
         sys.exit(2)
@@ -1260,10 +1278,11 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         sys.exit(1)
 
     params = [p for p in crawl.points if p.param]
-    console.print(f"[bold]dast[/] {target}: surface = {crawl.reached} endpoint(s), "
+    auth_note = f"[green]authenticated[/] ({len(auth)} header(s))" if authed else "unauthenticated"
+    console.print(f"[bold]dast[/] {target} [{auth_note}]: surface = {crawl.reached} endpoint(s), "
                   f"{len(params)} parameter(s); {crawl.out_of_scope_skipped} out-of-scope refused")
 
-    send = make_sender(sc)
+    send = make_sender(sc, extra_headers=auth or None)
     res = run_active_checks(crawl.points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)
     # B2.3 — blind SQLi (boolean + time differential) for the silent cases.
