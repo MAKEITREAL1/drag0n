@@ -1233,9 +1233,16 @@ def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> N
               "(sent as 'Authorization: Bearer ...'). Prefer $DRAG0N_AUTH_BEARER.")
 @click.option("--auth-header", "auth_headers", multiple=True,
               help="Extra 'Header: value' for an authenticated scan (repeatable).")
+@click.option("--auth2-cookie", default="", help="Cookie for a SECOND identity, enabling "
+              "the IDOR/access-control check (B sees A's resource?). Prefer $DRAG0N_AUTH2_COOKIE.")
+@click.option("--auth2-bearer", default="", help="Bearer token for the second identity "
+              "(prefer $DRAG0N_AUTH2_BEARER).")
+@click.option("--auth2-header", "auth2_headers", multiple=True,
+              help="Extra 'Header: value' for the second identity (repeatable).")
 def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
              max_requests: int, confirm_state_changing: bool,
-             auth_cookie: str, auth_bearer: str, auth_headers) -> None:
+             auth_cookie: str, auth_bearer: str, auth_headers,
+             auth2_cookie: str, auth2_bearer: str, auth2_headers) -> None:
     """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
 
     Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
@@ -1258,6 +1265,11 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         header_list=list(auth_headers),
     )
     authed = bool(auth)
+    auth2 = identity_headers(
+        cookie=os.getenv("DRAG0N_AUTH2_COOKIE", auth2_cookie),
+        bearer=os.getenv("DRAG0N_AUTH2_BEARER", auth2_bearer),
+        header_list=list(auth2_headers),
+    )
 
     # state-changing requires BOTH the CLI flag AND the scope to allow it
     allow_sc = bool(confirm_state_changing and getattr(sc.exploitation, "allow_state_changing", False)) \
@@ -1292,6 +1304,22 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     res.inconclusive += blind_res.inconclusive
     res.skipped_state_changing += blind_res.skipped_state_changing
     res.capped = res.capped or blind_res.capped
+
+    # B2.4b — IDOR/access-control, only with a second identity (A vs B vs unauth).
+    if auth2:
+        if not authed:
+            console.print("[yellow]--auth2-* ignored:[/] IDOR needs a FIRST identity too "
+                          "(--auth-* / $DRAG0N_AUTH_*). Skipping access-control check.")
+        else:
+            from .dast.access import run_idor_checks
+            send_b = make_sender(sc, extra_headers=auth2)
+            send_unauth = make_sender(sc)   # no session
+            idor_res = run_idor_checks(crawl.points, sc, send, send_b, send_unauth,
+                                       max_requests=max_requests)
+            res.findings.extend(idor_res.findings)
+            res.inconclusive += idor_res.inconclusive
+            res.capped = res.capped or idor_res.capped
+            console.print("[dim]access-control: ran IDOR three-way check with a second identity[/]")
 
     vulns = [f for f in res.findings if f.evidence.get("type", "").startswith("dast-")]
     validated = [f for f in vulns if f.status == "validated"]
