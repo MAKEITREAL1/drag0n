@@ -30,6 +30,18 @@ from ..scope import Scope, ScopeError
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
+# Signatures of drag0n's OWN scope proxy refusing a request (vs the target's own
+# 403). A proxy refusal must surface loudly (inconclusive), never be mistaken for
+# a target auth/authz wall.
+_PROXY_REFUSAL_MARKERS = ("egress refused", "out of scope", "not_in_scope", "out_of_scope")
+
+
+def _is_proxy_refusal(status: int, body: str) -> bool:
+    if status != 403:
+        return False
+    b = (body or "")[:400].lower()
+    return any(m in b for m in _PROXY_REFUSAL_MARKERS)
+
 
 @dataclass
 class Resp:
@@ -131,6 +143,12 @@ def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] =
                 body = e.read(2_000_000).decode("utf-8", "replace")
             except Exception:
                 pass
+            if _is_proxy_refusal(e.code, body):
+                # Our own scope proxy refused this host — loud, never a silent
+                # "auth-blocked"/"clean". Means proxy misconfig or truly off-scope.
+                return Resp(status=e.code, url=url, ok=False,
+                            error="scope proxy refused this host (out of scope / proxy misconfig)",
+                            elapsed=time.monotonic() - t0)
             return Resp(status=e.code, headers=dict(e.headers or {}), body=body,
                         elapsed=time.monotonic() - t0, url=url, ok=True)
         except Exception as e:                      # network/timeout/blocked -> abstain

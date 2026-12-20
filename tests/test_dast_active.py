@@ -240,3 +240,26 @@ def test_runner_auth_wall_not_counted_clean():
     assert not [f for f in res.findings if f.evidence.get("type") in ("dast-xss", "dast-sqli")]
     cov = [f for f in res.findings if f.evidence.get("type") == "coverage"][0]
     assert "auth wall" in cov.description and "not 'clean'" in cov.description
+
+
+# --- B2.12: proxy-refusal must be loud (inconclusive), never auth-blocked ---
+
+def test_is_proxy_refusal_distinguishes_from_target_403():
+    from drag0n_engine.dast.http import _is_proxy_refusal
+    assert _is_proxy_refusal(403, '{"error":"out of scope","reason":"not_in_scope"}')
+    assert _is_proxy_refusal(403, '{"error":"egress refused","host":"x"}')
+    assert not _is_proxy_refusal(403, '{"detail":"Forbidden"}')   # target's own 403
+    assert not _is_proxy_refusal(401, "out of scope")              # only 403
+
+
+def test_sender_marks_proxy_refusal_not_ok():
+    import io, urllib.error
+
+    class RefuseOpener:
+        def open(self, req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "refused", {},
+                                         io.BytesIO(b'{"error":"out of scope"}'))
+
+    send = make_sender(_AllowScope(), opener=RefuseOpener())
+    r = send("GET", "https://example.invalid/x")
+    assert r.ok is False and "proxy refused" in r.error   # loud, not a clean 403

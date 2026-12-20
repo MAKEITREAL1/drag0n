@@ -18,6 +18,7 @@ Only Python stdlib. This proxy forwards traffic for ALLOWED in-scope hosts only.
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import random
 import select
@@ -202,13 +203,30 @@ class Scope:
             p = urlparse(p).netloc
         return p.split(":")[0]
 
+    @staticmethod
+    def _ip_in(host, pattern):
+        """True if host is an IP inside the pattern's network (CIDR or bare IP).
+
+        The in-scope list carries IP ranges as CIDR (e.g. '127.0.0.1/32',
+        '::1/128', '10.0.0.0/24'); plain host-string equality never matches those,
+        so an IP target must be matched by network membership.
+        """
+        try:
+            return ipaddress.ip_address(host) in ipaddress.ip_network(pattern.strip(), strict=False)
+        except ValueError:
+            return False
+
     def check(self, host):
         host = (host or "").lower().split(":")[0]
         for pat in self.out_of_scope:
+            if self._ip_in(host, pat):
+                return False, "out_of_scope"
             hp = self._host(pat)
             if hp and (host == hp or (hp.startswith("*.") and host.endswith(hp[1:]))):
                 return False, "out_of_scope"
         for pat in self.in_scope:
+            if self._ip_in(host, pat):
+                return True, "in_scope_cidr"
             hp = self._host(pat)
             if hp == "*":
                 return True, "in_scope_wildcard"
