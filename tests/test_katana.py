@@ -117,3 +117,35 @@ def test_build_cmd_passes_auth_headers():
     c = katana._build_cmd("http://h", "http://127.0.0.1:8899", 3, 180, 5,
                           {"Cookie": "s=1"}, headless=False)
     assert "-H" in c and "Cookie: s=1" in c
+
+
+# --- B2.7: crawl-direct + native scope (proxy was strangling the crawl) ------
+
+def test_build_cmd_always_has_native_fqdn_scope():
+    c = katana._build_cmd("http://h", None, 3, 180, 5, None, headless=False)
+    assert c[c.index("-fs") + 1] == "fqdn"   # katana can't leave the target host
+
+
+def test_build_cmd_direct_when_no_proxy():
+    c = katana._build_cmd("http://h", None, 3, 180, 5, None, headless=False)
+    assert "-proxy" not in c                  # read-only crawl runs direct
+
+
+def test_build_cmd_uses_proxy_when_given():
+    c = katana._build_cmd("http://h", "http://127.0.0.1:8899", 3, 180, 5, None, headless=False)
+    assert c[c.index("-proxy") + 1] == "http://127.0.0.1:8899"
+
+
+def test_crawl_defaults_to_direct(scope, monkeypatch, tmp_path):
+    """crawl(use_proxy=False) must not route katana through the proxy."""
+    captured = {}
+    real_build = katana._build_cmd
+
+    def spy(target, proxy_url, *a, **k):
+        captured["proxy_url"] = proxy_url
+        return real_build(target, proxy_url, *a, **k)
+    monkeypatch.setattr(katana, "_build_cmd", spy)
+    monkeypatch.setenv("DRAG0N_KATANA_BIN",
+                       _fake_katana(tmp_path, [{"request": {"endpoint": "https://example.invalid/x"}}]))
+    katana.crawl("https://example.invalid", scope)
+    assert captured["proxy_url"] is None       # direct by default

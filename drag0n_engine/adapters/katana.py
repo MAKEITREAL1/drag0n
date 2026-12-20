@@ -127,7 +127,7 @@ def _parse_line(obj: dict) -> Optional[tuple[str, str, str, str]]:
     return url, str(method), str(body), tag
 
 
-def _build_cmd(target: str, proxy_url: str, max_depth: int, timeout: int,
+def _build_cmd(target: str, proxy_url: Optional[str], max_depth: int, timeout: int,
                rate: int, headers: Optional[dict], headless: bool,
                js_crawl: bool = True, known_files: bool = True) -> list:
     """Assemble the katana command (pure, so flag choices are unit-tested).
@@ -137,9 +137,20 @@ def _build_cmd(target: str, proxy_url: str, max_depth: int, timeout: int,
     page. known_files (-kf all) pulls robots.txt/sitemap. headless (-headless)
     renders JS routes via Chromium (-no-sandbox for running as root on Kali) —
     heavier, opt-in, finds even more SPA surface.
+
+    Scope on the crawl is enforced NATIVELY with ``-fs fqdn`` (katana stays on the
+    target's host and cannot wander off it), plus drag0n's per-URL scope.check
+    backstop in crawl(). The crawl runs DIRECT by default (proxy_url None): routing
+    katana's concurrent fetches through the threaded Python scope proxy strangles
+    the crawl (it drops all but the first request). The high-risk payload traffic
+    (active checks) still goes through the scope proxy — only the read-only crawl
+    goes direct, and -fs keeps it on-target.
     """
     cmd = [_binary(), "-u", target, "-jsonl", "-silent", "-nc",
-           "-d", str(max_depth), "-proxy", proxy_url, "-timeout", str(timeout)]
+           "-d", str(max_depth), "-timeout", str(timeout),
+           "-fs", "fqdn"]   # native crawl-scope: never leave the target host
+    if proxy_url:
+        cmd += ["-proxy", proxy_url]
     if js_crawl:
         cmd += ["-jc"]
     if known_files:
@@ -155,7 +166,8 @@ def _build_cmd(target: str, proxy_url: str, max_depth: int, timeout: int,
 
 def crawl(target: str, scope: Scope, timeout: int = 180,
           max_depth: int = 3, max_endpoints: int = 500,
-          headers: Optional[dict] = None, headless: bool = False) -> CrawlResult:
+          headers: Optional[dict] = None, headless: bool = False,
+          use_proxy: bool = False) -> CrawlResult:
     """Crawl `target` and return its in-scope attack surface. No payloads sent.
 
     Raises ScopeError if the seed target itself is out of scope. A crawler that
@@ -181,7 +193,9 @@ def crawl(target: str, scope: Scope, timeout: int = 180,
         ))
         return res
 
-    proxy_url = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
+    # Crawl runs DIRECT by default (use_proxy=False): the threaded scope proxy
+    # drops katana's concurrent fetches. -fs fqdn + scope.check keep it in bounds.
+    proxy_url = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899") if use_proxy else None
     cmd = _build_cmd(target, proxy_url, max_depth, timeout,
                      scope.limits.rate_limit_per_host, headers, headless)
 
