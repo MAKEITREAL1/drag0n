@@ -1,0 +1,119 @@
+"""Blind SQLi (B2.3) — pure differential verdicts + runner with injected sender."""
+
+from urllib.parse import parse_qs, urlparse
+
+from drag0n_engine.adapters.katana import InjectionPoint
+from drag0n_engine.dast import blind
+from drag0n_engine.dast.http import Resp
+
+
+# --- pure boolean verdict ---------------------------------------------------
+
+def _r(status=200, body=""):
+    return Resp(status=status, body=body)
+
+
+def test_boolean_validated_differential():
+    base, t, f = _r(body="A" * 1000), _r(body="A" * 1000), _r(body="B" * 200)
+    v, _ = blind.boolean_verdict(base, t, f)
+    assert v == "validated"
+
+
+def test_boolean_none_when_true_equals_false():
+    base, t, f = _r(body="A" * 1000), _r(body="A" * 1000), _r(body="A" * 1000)
+    assert blind.boolean_verdict(base, t, f)[0] == "none"
+
+
+def test_boolean_candidate_when_baseline_unclear():
+    # true and false differ, but neither matches baseline cleanly
+    base, t, f = _r(body="X" * 500), _r(body="A" * 1000), _r(body="B" * 200)
+    assert blind.boolean_verdict(base, t, f)[0] == "candidate"
+
+
+# --- pure timing verdict ----------------------------------------------------
+
+def test_timing_validated_with_clean_control():
+    v, _ = blind.timing_confirms([0.1, 0.12], [3.2, 3.1], [0.15], 3)
+    assert v == "validated"
+
+
+def test_timing_rejects_slow_server_noise():
+    # baseline fast, delay probes slow — but SLEEP(0) control is ALSO slow, so the
+    # latency isn't tracking our injected delay: a slow box, not injection.
+    v, note = blind.timing_confirms([0.1, 0.12], [3.2, 3.1], [3.0], 3)
+    assert v == "none" and "noise" in note
+
+
+def test_timing_none_when_no_delay():
+    assert blind.timing_confirms([0.1, 0.1], [0.2, 0.2], [0.1], 3)[0] == "none"
+
+
+def test_timing_candidate_when_not_every_trial():
+    # one probe slow, one fast -> median may pass but not all -> candidate
+    v, _ = blind.timing_confirms([0.1, 0.1], [3.2, 0.2], [0.1], 3)
+    assert v in ("candidate", "none")  # never 'validated' without every trial
+
+
+# --- runner with fake sender ------------------------------------------------
+
+def _q(url):
+    return parse_qs(urlparse(url).query).get("q", [""])[0]
+
+
+def _pt(url="https://example.invalid/item?q=1"):
+    return [InjectionPoint("GET", url, "q", "query")]
+
+
+def test_runner_boolean_validated():
+    def fake(method, url, **kw):
+        v = _q(url)
+        if "AND 1=1" in v or "AND '1'='1" in v:
+            return Resp(status=200, body="WELCOME USER " + "x" * 900, url=url)   # TRUE ~ baseline
+        if "AND 1=2" in v or "AND '1'='2" in v:
+            return Resp(status=200, body="no results", url=url)                  # FALSE differs
+        return Resp(status=200, body="WELCOME USER " + "x" * 900, url=url)       # baseline
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake)
+    hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
+    assert hits and hits[0].status == "validated" and hits[0].evidence["subtype"] == "boolean"
+    assert hits[0].evidence.get("poc") and hits[0].evidence.get("evidence_ids")
+
+
+def test_runner_time_based_validated_when_boolean_silent():
+    def fake(method, url, **kw):
+        v = _q(url)
+        # boolean produces no differential (everything identical)
+        if "SLEEP(3)" in v or "pg_sleep(3)" in v:
+            return Resp(status=200, body="ok", elapsed=3.2, url=url)   # delay fires
+        if "SLEEP(0)" in v or "pg_sleep(0)" in v:
+            return Resp(status=200, body="ok", elapsed=0.15, url=url)  # control fast
+        return Resp(status=200, body="ok", elapsed=0.12, url=url)      # baseline + boolean
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
+    hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
+    assert hits and hits[0].evidence["subtype"] == "time" and hits[0].status == "validated"
+
+
+def test_runner_slow_server_does_not_flag_time():
+    """Everything slow (incl. SLEEP(0) control) -> no time finding, inconclusive-free abstain."""
+    def fake(method, url, **kw):
+        return Resp(status=200, body="ok", elapsed=3.1, url=url)  # uniformly slow box
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
+    assert not [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
+
+
+def test_runner_blocked_is_inconclusive_not_clean():
+    def fake(method, url, **kw):
+        return Resp(url=url, ok=False, error="blocked")
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake)
+    assert res.inconclusive >= 1
+    assert not [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
+
+
+def test_runner_skips_state_changing():
+    pts = [InjectionPoint("POST", "https://example.invalid/login", "user", "body")]
+    calls = []
+
+    def fake(method, url, **kw):
+        calls.append(url)
+        return Resp(status=200, body="x", url=url)
+    res = blind.run_blind_sqli(pts, scope=None, send=fake)
+    assert res.skipped_state_changing == 1 and calls == []

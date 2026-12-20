@@ -1237,6 +1237,7 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     reported as inconclusive, never 'clean'."""
     from .adapters import katana
     from .dast.active import run_active_checks
+    from .dast.blind import run_blind_sqli
     from .dast.http import make_sender
 
     sc = _load_scope(scope_path)
@@ -1265,6 +1266,13 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     send = make_sender(sc)
     res = run_active_checks(crawl.points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)
+    # B2.3 — blind SQLi (boolean + time differential) for the silent cases.
+    blind_res = run_blind_sqli(crawl.points, sc, send,
+                               max_requests=max_requests, allow_state_changing=allow_sc)
+    res.findings.extend(blind_res.findings)
+    res.inconclusive += blind_res.inconclusive
+    res.skipped_state_changing += blind_res.skipped_state_changing
+    res.capped = res.capped or blind_res.capped
 
     vulns = [f for f in res.findings if f.evidence.get("type", "").startswith("dast-")]
     validated = [f for f in vulns if f.status == "validated"]
