@@ -1240,10 +1240,12 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
 
     send = make_sender(sc, extra_headers=auth or None)
 
-    # B2.8 — import the API's own OpenAPI/Swagger spec (FastAPI/YCTP etc.) for
-    # complete parameter discovery a crawler can't get. Merge, de-duplicated.
+    # B2.8/B2.9 — import the API's own OpenAPI/Swagger spec (FastAPI/YCTP etc.)
+    # for complete parameter discovery a crawler can't get. Fetched DIRECT (not
+    # through the proxy, which chokes on large specs); scope.check still gates it.
     from .dast.openapi import discover as _oa_discover
-    oa_points, oa_finding = _oa_discover(target, send)
+    oa_send = make_sender(sc, extra_headers=auth or None, direct=True)
+    oa_points, oa_finding = _oa_discover(target, oa_send)
     points = list(crawl.points)
     _seen_pts = {(p.method, p.url, p.param, p.location) for p in points}
     for p in oa_points:
@@ -1254,6 +1256,9 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     if oa_finding is not None and oa_finding.evidence.get("found"):
         oa_params = len([p for p in oa_points if p.param])
         console.print(f"[dim]openapi: {oa_finding.title} (+{oa_params} injectable point(s))[/]")
+    elif oa_finding is not None:
+        # honesty: say we looked and didn't find one (never silent).
+        console.print(f"[dim]openapi: no spec at common paths — API params may be undiscovered[/]")
 
     res = run_active_checks(points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)

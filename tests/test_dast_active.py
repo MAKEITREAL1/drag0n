@@ -198,3 +198,12 @@ def test_sender_still_gates_scope_and_method_when_authed():
     with pytest.raises(ValueError):
         send("POST", "https://example.invalid/x")    # state-changing still gated
     assert fake.seen == []                            # neither reached the opener
+
+
+def test_direct_sender_still_scope_gates():
+    fake = _CapturingOpener()
+    send = make_sender(_AllowScope(), direct=True, opener=fake)
+    with pytest.raises(ScopeError):
+        send("GET", "https://google.com/")        # off-scope refused even direct
+    r = send("GET", "https://example.invalid/openapi.json")
+    assert r.ok and len(fake.seen) == 1           # in-scope request went through

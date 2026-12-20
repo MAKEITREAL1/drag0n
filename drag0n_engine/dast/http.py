@@ -76,17 +76,25 @@ def identity_headers(cookie: str = "", bearer: str = "",
 
 
 def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] = None,
-                opener=None):
+                opener=None, direct: bool = False):
     """Build the default sender (urllib through the scope proxy, rate-limited).
 
     extra_headers (e.g. an authenticated identity's Cookie/Authorization) are
     merged into every request, so an authenticated scan runs as that identity.
     opener is injectable for tests; the default routes through the scope proxy.
+
+    direct=True skips the proxy (urllib talks straight to the host) — for
+    read-only recon like the OpenAPI spec fetch, which the threaded scope proxy
+    chokes on for large responses. Scope is still enforced by scope.check() on
+    every request, so a direct sender can never reach off-scope.
     """
     proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
     if opener is None:
-        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-        opener = urllib.request.build_opener(handler)
+        if direct:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        else:
+            handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            opener = urllib.request.build_opener(handler)
     base_headers = dict(extra_headers or {})
     rate = max(1, int(getattr(scope.limits, "rate_limit_per_host", 5) or 5))
     min_interval = 1.0 / rate
