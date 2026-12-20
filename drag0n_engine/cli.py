@@ -1239,10 +1239,28 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                   f"{len(params)} parameter(s); {crawl.out_of_scope_skipped} out-of-scope refused")
 
     send = make_sender(sc, extra_headers=auth or None)
-    res = run_active_checks(crawl.points, sc, send,
+
+    # B2.8 — import the API's own OpenAPI/Swagger spec (FastAPI/YCTP etc.) for
+    # complete parameter discovery a crawler can't get. Merge, de-duplicated.
+    from .dast.openapi import discover as _oa_discover
+    oa_points, oa_finding = _oa_discover(target, send)
+    points = list(crawl.points)
+    _seen_pts = {(p.method, p.url, p.param, p.location) for p in points}
+    for p in oa_points:
+        k = (p.method, p.url, p.param, p.location)
+        if k not in _seen_pts:
+            _seen_pts.add(k)
+            points.append(p)
+    if oa_finding is not None and oa_finding.evidence.get("found"):
+        oa_params = len([p for p in oa_points if p.param])
+        console.print(f"[dim]openapi: {oa_finding.title} (+{oa_params} injectable point(s))[/]")
+
+    res = run_active_checks(points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)
+    if oa_finding is not None:
+        res.findings.append(oa_finding)
     # B2.3 — blind SQLi (boolean + time differential) for the silent cases.
-    blind_res = run_blind_sqli(crawl.points, sc, send,
+    blind_res = run_blind_sqli(points, sc, send,
                                max_requests=max_requests, allow_state_changing=allow_sc)
     res.findings.extend(blind_res.findings)
     res.inconclusive += blind_res.inconclusive
@@ -1258,7 +1276,7 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
             from .dast.access import run_idor_checks
             send_b = make_sender(sc, extra_headers=auth2)
             send_unauth = make_sender(sc)   # no session
-            idor_res = run_idor_checks(crawl.points, sc, send, send_b, send_unauth,
+            idor_res = run_idor_checks(points, sc, send, send_b, send_unauth,
                                        max_requests=max_requests)
             res.findings.extend(idor_res.findings)
             res.inconclusive += idor_res.inconclusive
