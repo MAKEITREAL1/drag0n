@@ -1015,6 +1015,7 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
     if not findings:
         console.print("\n[green]No findings.[/]")
     else:
+        from rich.markup import escape as _mesc   # finding text is untrusted: escape it
         findings.sort(key=lambda f: _SEV_ORDER.get(f.severity, 0), reverse=True)
         table = Table(show_header=True, header_style="bold", title=f"{len(findings)} finding(s)")
         table.add_column("severity")
@@ -1024,7 +1025,8 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
         for f in findings:
             style = _SEV_STYLE.get(f.severity, "")
             where = f.evidence.get("matched_at") or f.evidence.get("file") or f.target
-            table.add_row(f"[{style}]{f.severity}[/]", f.title, str(where), f.source_tool)
+            table.add_row(f"[{style}]{f.severity}[/]", _mesc(f.title or ""),
+                          _mesc(str(where)), _mesc(f.source_tool or ""))
         console.print(table)
 
     verify_failed = False
