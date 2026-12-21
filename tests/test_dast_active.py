@@ -33,6 +33,17 @@ def test_reflection_none_when_absent():
     assert active.analyze_reflection("dr4g0nabcd", "clean page", "text/html")[0] == "none"
 
 
+def test_reflection_in_json_is_suppressed():
+    """B2.14 FP class: a marker echoed into a JSON response is NOT reflected-XSS —
+    a browser never renders JSON as HTML. Even as a raw <marker>, it is suppressed."""
+    m = "dr4g0nabcd"
+    body = f'{{"scope":"template_type=<{m}>"}}'
+    assert active.analyze_reflection(m, body, "application/json")[0] == "none"
+    # same payload in an HTML response IS a validated hit — proves it's the
+    # content type doing the suppression, not the payload.
+    assert active.analyze_reflection(m, f"<p><{m}></p>", "text/html")[0] == "validated"
+
+
 def test_sql_error_validated_differential():
     v, sig = active.detect_sql_error("normal results", "You have an error in your SQL syntax; near '1''")
     assert v == "validated" and "MySQL" in sig

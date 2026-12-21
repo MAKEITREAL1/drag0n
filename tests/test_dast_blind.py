@@ -30,6 +30,16 @@ def test_boolean_candidate_when_baseline_unclear():
     assert blind.boolean_verdict(base, t, f)[0] == "candidate"
 
 
+def test_boolean_status_flip_is_not_sql():
+    """B2.15: a FALSE payload that flips the HTTP status (app rejected the string)
+    is input validation, not a SQL boolean — must not read as a differential."""
+    base = _r(status=200, body="A" * 1000)
+    t = _r(status=200, body="A" * 1000)
+    f = _r(status=422, body="B" * 200)
+    v, note = blind.boolean_verdict(base, t, f)
+    assert v == "none" and "status" in note.lower()
+
+
 # --- pure timing verdict ----------------------------------------------------
 
 def test_timing_validated_with_clean_control():
@@ -64,6 +74,16 @@ def _pt(url="https://example.invalid/item?q=1"):
     return [InjectionPoint("GET", url, "q", "query")]
 
 
+# The runner now sends TWO payload pairs per context (1=1/1=2 AND 17=17/17=18),
+# and both must reproduce. These match any tautology / contradiction generically.
+def _is_true_bool(v):
+    return any(t in v for t in ("1=1", "17=17", "'1'='1", "'7'='7"))
+
+
+def _is_false_bool(v):
+    return any(t in v for t in ("1=2", "17=18", "'1'='2", "'7'='8"))
+
+
 def test_runner_boolean_validated_only_when_time_corroborates():
     """Boolean differential AND a corroborating time-based delay -> validated."""
     def fake(method, url, **kw):
@@ -72,10 +92,9 @@ def test_runner_boolean_validated_only_when_time_corroborates():
             return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=3.2, url=url)
         if "SLEEP(0)" in v or "pg_sleep(0)" in v:
             return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
-        if "AND 1=1" in v or "AND '1'='1" in v:
-            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
-        if "AND 1=2" in v or "AND '1'='2" in v:
+        if _is_false_bool(v):
             return Resp(status=200, body="no results", elapsed=0.1, url=url)
+        # true-bool payloads and the plain baseline look identical (big welcome body)
         return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
     res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
     hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
@@ -90,15 +109,42 @@ def test_runner_boolean_without_time_is_downgraded_to_candidate():
     def fake(method, url, **kw):
         v = _q(url)
         # the sleeps never actually delay -> not injectable
-        if "AND 1=1" in v or "AND '1'='1" in v:
-            return Resp(status=200, body="WELCOME " + "x" * 900, elapsed=0.1, url=url)
-        if "AND 1=2" in v or "AND '1'='2" in v:
+        if _is_false_bool(v):
             return Resp(status=200, body="no results", elapsed=0.1, url=url)
         return Resp(status=200, body="WELCOME " + "x" * 900, elapsed=0.1, url=url)
     res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
     hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
     assert hits and hits[0].status == "candidate"
     assert "not corroborated" in hits[0].evidence["note"].lower()
+
+
+def test_runner_non_reproduced_boolean_is_suppressed():
+    """B2.15 FP class: a differential on ONE payload pair but not the second (the
+    app reacting to the input string, not SQL) must NOT be reported at all."""
+    def fake(method, url, **kw):
+        v = _q(url)
+        # only the 1=1/1=2 pair differs; the 17=17/17=18 pair looks identical
+        if "1=1" in v and "17" not in v:
+            return Resp(status=200, body="A" * 1000, elapsed=0.1, url=url)
+        if "1=2" in v and "17" not in v:
+            return Resp(status=200, body="B" * 200, elapsed=0.1, url=url)
+        return Resp(status=200, body="A" * 1000, elapsed=0.1, url=url)  # baseline + 17-pair identical
+    res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
+    assert not [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
+
+
+def test_runner_clean_param_does_not_spend_reproduction_budget():
+    """B2.15a short-circuit: a param with no first-pair differential must NOT fire
+    the second (reproduction) payload pair — that keeps full-surface coverage
+    affordable instead of doubling the cost of every clean param."""
+    seen = []
+
+    def fake(method, url, **kw):
+        seen.append(_q(url))
+        return Resp(status=200, body="identical", elapsed=0.1, url=url)  # nothing ever differs
+    blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
+    assert not any(t in v for v in seen
+                   for t in ("17=17", "17=18", "'7'='7", "'7'='8"))
 
 
 def test_runner_nondeterministic_endpoint_is_inconclusive():

@@ -46,13 +46,24 @@ def analyze_reflection(marker: str, body: str, content_type: str) -> tuple[str, 
     Returns (verdict, note): 'none' | 'candidate' | 'validated'.
       * validated — the raw ``<marker>`` appears in an HTML response: the special
         chars survived unencoded in HTML context → injection proven.
-      * candidate — the marker reflects, but encoded (``&lt;marker&gt;``) or in a
-        non-HTML content type: reflected, risk unconfirmed; verify manually.
-      * none — the marker does not appear.
+      * candidate — the marker reflects in an HTML (or unknown) content type but
+        encoded (``&lt;marker&gt;``) or not as a tag: reflected, unconfirmed.
+      * none — the marker does not appear, OR it appears only in a response that a
+        browser never renders as HTML (JSON/plain/XML/CSV/binary). Reflected input
+        in a non-HTML response is NOT reflected-XSS: the content type decides
+        whether markup can execute, so we do not even raise a candidate for it.
     """
     if not marker or marker not in body:
         return "none", ""
-    is_html = ("html" in content_type) or (content_type == "")
+    ct = (content_type or "").lower()
+    # A browser executes HTML, not these. Input echoed into a JSON/plain/XML/CSV
+    # body cannot run as script in that response → definitively not reflected-XSS.
+    # Suppress entirely rather than emit noise (this is the single biggest source
+    # of XSS false positives against JSON APIs).
+    if any(x in ct for x in ("json", "/plain", "xml", "csv", "octet-stream",
+                             "application/javascript", "text/javascript")):
+        return "none", "reflected only in a non-HTML response — not XSS-executable"
+    is_html = ("html" in ct) or (ct == "")
     if is_html and f"<{marker}>" in body:
         return "validated", "inert marker tag reflected UNENCODED in HTML context"
     if (f"&lt;{marker}&gt;" in body) or (f"&lt;{marker}" in body):

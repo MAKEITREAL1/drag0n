@@ -35,9 +35,17 @@ from .active import ActiveResult, is_auth_wall
 from .http import Resp, with_query
 
 # Boolean contexts: (name, true_template, false_template); {v} = the base value.
+# Two INDEPENDENT payload pairs per context. A real boolean-blind SQLi reproduces
+# the same differential for BOTH pairs (the DB evaluates 1=1 and 17=17 as true,
+# 1=2 and 17=18 as false). A content coincidence — the app merely handling two
+# different input strings differently, with no SQL involved — almost never
+# reproduces across an unrelated second pair. Requiring both pairs is the single
+# biggest false-positive reducer for boolean-blind.
 _BOOL_CONTEXTS = [
-    ("numeric", "{v} AND 1=1", "{v} AND 1=2"),
-    ("squote", "{v}' AND '1'='1", "{v}' AND '1'='2"),
+    ("numeric", [("{v} AND 1=1", "{v} AND 1=2"),
+                 ("{v} AND 17=17", "{v} AND 17=18")]),
+    ("squote", [("{v}' AND '1'='1", "{v}' AND '1'='2"),
+                ("{v}' AND '7'='7", "{v}' AND '7'='8")]),
 ]
 
 # Time contexts: (name, delay_template, control_template); {v}=value, {d}=delay.
@@ -64,11 +72,18 @@ def boolean_verdict(base: Resp, true_r: Resp, false_r: Resp) -> tuple[str, str]:
     injectable boolean). candidate — TRUE and FALSE differ but don't line up with
     the baseline cleanly. none — TRUE and FALSE are indistinguishable.
     """
+    # Status-consistency gate: a real boolean-blind SQLi keeps the SAME HTTP status
+    # across baseline / TRUE / FALSE — the query executes either way, only the rows
+    # returned differ. A status flip (200 vs 400/422/500) means the app validated or
+    # errored on the payload STRING itself; that is input validation, not a SQL
+    # boolean being evaluated. Treat it as a non-signal, not a differential.
+    if not (base.status == true_r.status == false_r.status):
+        return "none", "HTTP status differs across payloads — input validation/error, not SQL"
     if _same(true_r, false_r):
         return "none", ""
     if _same(base, true_r) and not _same(base, false_r):
         return ("validated",
-                "TRUE condition matches baseline while FALSE differs — boolean-blind differential")
+                "TRUE matches baseline while FALSE differs at the same HTTP status — boolean-blind differential")
     return ("candidate",
             "TRUE and FALSE responses differ but baseline alignment is unclear — review")
 
@@ -157,11 +172,17 @@ def run_blind_sqli(points, scope, send: Callable, *, delay: int = 3, samples: in
     """Boolean + time-based blind SQLi over query-param points, CORROBORATED.
 
     A boolean differential alone is NOT proof — it false-positives on
-    non-deterministic endpoints (live/changing data) and non-SQL handling. So:
+    non-deterministic endpoints (live/changing data) and non-SQL handling. So a
+    boolean signal must survive four gates before it is reported at all:
       1. Stability gate — the baseline is fetched twice; if it isn't stable, the
          boolean differential can't be trusted and the param is inconclusive.
-      2. A boolean 'validated' is only kept as VALIDATED if a time-based probe
-         (a delay that cannot happen without SQL execution) corroborates it;
+      2. Status-consistency — baseline/TRUE/FALSE must share the same HTTP status;
+         a status flip is input validation, not a SQL boolean (in boolean_verdict).
+      3. Reproduction gate — the differential must appear for BOTH independent
+         payload pairs in a context (1=1/1=2 AND 17=17/17=18). A differential on
+         only one pair is the app reacting to the string, not SQL → suppressed.
+      4. Time corroboration — a reproduced boolean 'validated' is kept as VALIDATED
+         only if a time-based delay (impossible without SQL execution) confirms it;
          otherwise it is downgraded to a candidate labelled "not corroborated".
     Time-based can also validate on its own where boolean stays silent.
     """
@@ -201,24 +222,53 @@ def run_blind_sqli(points, scope, send: Callable, *, delay: int = 3, samples: in
                 res.inconclusive += 1   # unstable — can't trust a boolean diff, not 'clean'
                 continue
 
-            # --- boolean-based ---
+            # --- boolean-based: reproduction gate (short-circuited) ---
+            # A trustworthy boolean signal must reproduce across BOTH independent
+            # payload pairs in a context. But running the second pair on every
+            # param would double the request cost for the clean majority that show
+            # no differential at all. So we fire the first pair always and the
+            # SECOND pair only when the first actually validated — i.e. we spend the
+            # reproduction budget only on what is worth reproducing. Clean params
+            # cost one pair; only a genuine-looking differential costs two.
             bverdict, bnote, bpoc = "none", "", ""
-            for _name, t_tmpl, f_tmpl in _BOOL_CONTEXTS:
+            for _name, pairs in _BOOL_CONTEXTS:
                 if res.requests_made + 2 > max_requests:
                     res.capped = True
                     break
-                tr = send("GET", with_query(p.url, p.param, t_tmpl.format(v="1")))
-                fr = send("GET", with_query(p.url, p.param, f_tmpl.format(v="1")))
-                res.requests_made += 2
-                if not (tr.ok and fr.ok):
+                pair_verdicts, first_poc, errored = [], "", False
+                for i, (t_tmpl, f_tmpl) in enumerate(pairs):
+                    if i > 0 and res.requests_made + 2 > max_requests:
+                        res.capped = True
+                        errored = True   # couldn't attempt reproduction → abstain, not report
+                        break
+                    tr = send("GET", with_query(p.url, p.param, t_tmpl.format(v="1")))
+                    fr = send("GET", with_query(p.url, p.param, f_tmpl.format(v="1")))
+                    res.requests_made += 2
+                    if not (tr.ok and fr.ok):
+                        errored = True
+                        break
+                    v, _n = boolean_verdict(base1, tr, fr)
+                    pair_verdicts.append(v)
+                    if not first_poc:
+                        first_poc = (f"TRUE  GET {with_query(p.url, p.param, t_tmpl.format(v='1'))}\n"
+                                     f"FALSE GET {with_query(p.url, p.param, f_tmpl.format(v='1'))}")
+                    # Only a clean first-pair differential is worth reproducing. If
+                    # the first pair shows no differential, there is nothing to
+                    # confirm — stop here and keep the budget for other params.
+                    if i == 0 and v != "validated":
+                        break
+                if errored:
                     res.inconclusive += 1
                     continue
-                v, n = boolean_verdict(base1, tr, fr)
-                if v != "none":
-                    bverdict, bnote = v, n
-                    bpoc = (f"TRUE  GET {with_query(p.url, p.param, t_tmpl.format(v='1'))}\n"
-                            f"FALSE GET {with_query(p.url, p.param, f_tmpl.format(v='1'))}")
+                # Reproduced across EVERY pair (and every pair was run) → trustworthy.
+                if len(pair_verdicts) == len(pairs) and all(pv == "validated" for pv in pair_verdicts):
+                    bverdict = "validated"
+                    bnote = (f"boolean differential reproduced across "
+                             f"{len(pairs)} independent payload pairs")
+                    bpoc = first_poc
                     break
+                # Differential on only some pairs → not reproduced → treat as noise
+                # and keep scanning other contexts (don't emit a finding).
 
             if bverdict == "validated":
                 # CORROBORATE: a boolean 'validated' is only trustworthy if a
