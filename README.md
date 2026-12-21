@@ -1,5 +1,7 @@
 # drag0n
 
+[![CI](https://github.com/MAKEITREAL1/drag0n/actions/workflows/ci.yml/badge.svg)](https://github.com/MAKEITREAL1/drag0n/actions/workflows/ci.yml)
+
 **An authorization-gated, offline-capable, proof-driven AI orchestration tool for
 security-testing your own projects.**
 

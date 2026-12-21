@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+# Cancel superseded runs on the same ref to save minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests + benchmark (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.11", "3.13" ]
+    env:
+      # Offline mode: no LLM calls, no registry fetches — deterministic, hermetic CI.
+      DRAG0N_OFFLINE: "1"
+      DRAG0N_MODEL: "offline"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install drag0n + pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install pytest
+        # Optional tools (semgrep, textual, fastapi) are NOT installed: the tests that
+        # need them skip cleanly (shutil.which / importorskip), keeping CI fast + green.
+
+      - name: Unit + integration tests
+        run: pytest -q
+
+      - name: Recall / precision benchmark (ground-truth harness)
+        # Exits non-zero if recall < target or any hard false positive — a real gate,
+        # not just a smoke test. Needs no external binaries (built-in OOB collector).
+        run: python -I tools/recall_harness.py
