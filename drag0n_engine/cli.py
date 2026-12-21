@@ -701,7 +701,11 @@ _SEV_STYLE = {
                    "into. Default: inferred from --scope when it sits inside a "
                    "runner run (a scope.json next to state.json), else a new "
                    "runs/<run_id>. Evidence IDs link from that run's audit.jsonl.")
-def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, probe_files, scan_ua, scan_headers, subdomains, fanout, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt):
+@click.option("--no-default-excludes", "no_default_excludes", is_flag=True, default=False,
+              help="For a code/path scan, do NOT auto-exclude byproduct/dep dirs "
+                   "(drag0n_run_artifacts/, .venv, caches). By default those are "
+                   "skipped and disclosed; use this to scan the entire tree.")
+def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate, validate_cves, probe_files, scan_ua, scan_headers, subdomains, fanout, proxy_mode, only_tools, skip_tools, sbom_path, min_confidence, verify, spend_cap, sarif_path, report_path, html_path, lang, exploit, dry_run, confirm_state_changing, artifacts_dir, run_dir_opt, no_default_excludes):
     """Scan TARGET.
 
     TARGET is a URL/host (portscan + httpx probe + banner + nuclei), a local
@@ -799,6 +803,7 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
                 fanout_san=fanout,
                 only={t.strip() for t in only_tools.split(",") if t.strip()} if only_tools else None,
                 skip={t.strip() for t in skip_tools.split(",") if t.strip()} if skip_tools else None,
+                apply_default_excludes=not no_default_excludes,
             )
 
             # Auto version->CVE correlation: read any product/version the target

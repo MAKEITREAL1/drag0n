@@ -296,6 +296,7 @@ def run(
     timeout: int = 900,
     extra_args: Optional[list[str]] = None,
     artifacts_dir: Optional[str] = None,
+    excludes: Optional[list[str]] = None,
 ) -> list[Finding]:
     """Run trivy in ``image`` or ``config`` mode. Raises ScopeError if refused.
 
@@ -353,6 +354,10 @@ def run(
             scanners.insert(0, "vuln")
         cmd = [_binary(), "fs", "--format", "json", "--quiet",
                "--scanners", ",".join(scanners), target]
+        # Keep the file-scanner off byproduct/dep dirs (fs mode only; --skip-dirs
+        # is meaningless for image/config). Glob matches the dir at any depth.
+        for name in (excludes or []):
+            cmd += ["--skip-dirs", f"**/{name}"]
         cmd += ["--skip-version-check"]
         if offline:
             cmd += ["--skip-db-update", "--skip-java-db-update",

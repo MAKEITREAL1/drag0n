@@ -126,6 +126,7 @@ def run(
     timeout: int = 900,
     extra_args: Optional[list[str]] = None,
     artifacts_dir: Optional[str] = None,
+    excludes: Optional[list[str]] = None,
     **kwargs,
 ) -> list[Finding]:
     """Run semgrep on `target` (a repo path). Raises ScopeError if out of scope.
@@ -157,6 +158,11 @@ def run(
 
     # --metrics=off: never send telemetry to semgrep.dev (pure phone-home).
     cmd = [_binary(), "--config", config, "--metrics=off", "--json", "--quiet", target]
+    # Skip byproduct/dep dirs (drag0n's own artifacts, .venv, caches). These are
+    # NOT the project's source — real source, test fixtures included, is still
+    # scanned; triaging deliberately-vulnerable fixtures stays the operator's call.
+    for name in (excludes or []):
+        cmd += ["--exclude", name]
     if extra_args:
         cmd += extra_args
 

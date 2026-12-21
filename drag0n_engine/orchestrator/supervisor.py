@@ -28,6 +28,51 @@ class Plan:
     tools: list[str] = field(default_factory=list)
 
 
+# Byproduct / installed-dependency / cache directories that are NOT the
+# project's own source. Excluding them from the file-scanners (semgrep, trivy-fs,
+# syft) for a code/path target stops drag0n from re-ingesting its OWN scan output
+# (circular: drag0n_run_artifacts/ holds prior reports, incl. secrets) and from
+# cataloging an installed virtualenv as if it were the project's dependencies
+# (syft over .venv reported hundreds of transitive packages as "undeclared").
+# Conservative on purpose: every entry is drag0n's output, a third-party install
+# dir, or a cache — NEVER a place a user keeps their own source. gitleaks is not
+# affected (it scans git HISTORY, not the working tree).
+_DEFAULT_PATH_EXCLUDES = [
+    "drag0n_run_artifacts",   # drag0n's own scan output — re-scanning is circular
+    ".venv", "venv",          # virtualenvs: installed deps, not the project's source
+    ".git",                   # VCS internals (gitleaks handles history separately)
+    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox",
+    "node_modules",
+]
+# tools that take a directory-exclusion list (gitleaks/vulnhuntr do not)
+_EXCLUDABLE_TOOLS = {"semgrep", "trivy", "syft"}
+
+
+def _compute_path_excludes(artifacts_dir: Optional[str],
+                           sbom_path: Optional[str]) -> list[str]:
+    """Directory-name tokens to exclude for a code/path scan.
+
+    Starts from the conservative default set and adds the *live* run's own
+    artifacts dir (in case a non-default --artifacts-dir was used) so this run
+    never scans the files it is itself writing.
+    """
+    import os as _os
+    names = list(_DEFAULT_PATH_EXCLUDES)
+    for p in (artifacts_dir, sbom_path):
+        if not p:
+            continue
+        base = _os.path.basename(_os.path.normpath(p))
+        # a file (e.g. the SBOM) contributes its parent dir only if named;
+        # a dir contributes its own basename.
+        if base and base not in names and not base.startswith("."):
+            # keep the SBOM's *directory*, not the json file itself, out of scans
+            cand = base if "." not in base else _os.path.basename(
+                _os.path.dirname(_os.path.normpath(p)) or "")
+            if cand and cand not in names:
+                names.append(cand)
+    return names
+
+
 def plan(target: str, deep: bool = False, sbom: bool = False) -> Plan:
     """Decide what kind of target this is and which tools apply.
 
@@ -114,6 +159,7 @@ def supervise(
     fanout_san: bool = False,
     only: Optional[set] = None,
     skip: Optional[set] = None,
+    apply_default_excludes: bool = True,
 ) -> tuple[list[Finding], list[str]]:
     """Run the plan for `target`, collect findings from each tool.
 
@@ -147,6 +193,19 @@ def supervise(
     # rest are disclosed as aliases.
     if "portscan" in p.tools:
         tool_opts.setdefault("portscan", {}).setdefault("seen_ips", {})
+
+    # For a code/path target, keep the file-scanners off drag0n's own byproducts
+    # (its artifacts dir) and installed deps (.venv) — see _DEFAULT_PATH_EXCLUDES.
+    # Disclosed in the log so the scan honestly reports it narrowed the tree, and
+    # overridable via apply_default_excludes=False (CLI: --no-default-excludes).
+    if p.kind == "code" and apply_default_excludes:
+        sbom_path = (tool_opts.get("syft") or {}).get("sbom_path")
+        excludes = _compute_path_excludes(artifacts_dir, sbom_path)
+        for tool in p.tools:
+            if tool in _EXCLUDABLE_TOOLS:
+                tool_opts.setdefault(tool, {}).setdefault("excludes", excludes)
+        log(f"excluding byproduct/dep dirs (not your source): {', '.join(excludes)}")
+
     log(f"plan: {p.kind} target -> {', '.join(p.tools)}")
 
     collected: list[Finding] = []

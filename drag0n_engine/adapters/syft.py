@@ -37,6 +37,7 @@ def run(
     timeout: int = 900,
     extra_args: Optional[list[str]] = None,
     artifacts_dir: Optional[str] = None,
+    excludes: Optional[list[str]] = None,
 ) -> list[Finding]:
     """Generate an SBOM artifact at ``sbom_path``. Always returns [] Findings.
 
@@ -58,6 +59,12 @@ def run(
 
     out_path = Path(sbom_path)
     cmd = [_binary(), target_arg, "-o", f"cyclonedx-json={out_path}"]
+    # Exclude byproduct/dep dirs (dir targets only) so the SBOM reflects the
+    # project's OWN components, not an installed virtualenv's transitive packages.
+    # syft's --exclude ignores the filter for image/registry scans.
+    if not target.startswith("image:"):
+        for name in (excludes or []):
+            cmd += ["--exclude", f"./**/{name}/**"]
     if extra_args:
         cmd += extra_args
 
