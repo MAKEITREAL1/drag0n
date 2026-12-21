@@ -37,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from drag0n_engine.adapters.katana import InjectionPoint
-from drag0n_engine.dast import access, active, blind, oob, redirect
+from drag0n_engine.dast import access, active, blind, nosqli, oob, redirect
 from drag0n_engine.dast.http import Resp
 
 TARGET_RECALL = 0.90
@@ -161,6 +161,20 @@ class _Handler(BaseHTTPRequestHandler):
             elif u.path == "/safe_fetch":
                 self._send(200, "<p>external fetch not allowed</p>")  # no outbound request
 
+            # ---- VULNERABLE: NoSQL $where injection (string-concatenated) ----
+            elif u.path == "/nosql":
+                v = q.get("id", ["1"])[0]
+                if any(c in v for c in "'\"`") and "||" not in v:
+                    self._send(500, "<pre>MongoError: SyntaxError: unterminated string in $where</pre>")
+                else:
+                    s = v.replace(" ", "").replace("'", "")
+                    many = any(t in s for t in ("||true", "||4==4", "||1==1", "||7==7"))
+                    self._send(200, "<ul>" + "<li>r</li>" * (30 if many else 1) + "</ul>")
+
+            # ---- SAFE: id treated as a literal (typed/parameterized) ----
+            elif u.path == "/safe_nosql":
+                self._send(200, "<ul><li>r</li></ul>")   # ignores injection, no error leak
+
             # ---- SAFE: ownership-enforced object endpoint ----
             elif u.path == "/safe_doc":
                 user = self._user()
@@ -269,6 +283,9 @@ def main() -> int:
         finally:
             col.close()
 
+    def scan_nosql(path, param):
+        return nosqli.run_nosqli_checks(pt(path, param), None, anon).findings
+
     results = {
         "search": scan_inject("/search", "id"),
         "blind": scan_inject("/blind", "id"),
@@ -276,12 +293,14 @@ def main() -> int:
         "doc": scan_idor("/doc", "id"),
         "go": scan_redirect("/go", "next"),
         "fetch": scan_ssrf("/fetch", "url"),
+        "nosql": scan_nosql("/nosql", "id"),
         "safe_search": scan_inject("/safe_search", "id"),
         "json_echo": scan_inject("/json_echo", "name"),
         "safe_echo": scan_inject("/safe_echo", "name"),
         "safe_doc": scan_idor("/safe_doc", "id"),
         "go_safe": scan_redirect("/go_safe", "next"),
         "safe_fetch": scan_ssrf("/safe_fetch", "url"),
+        "safe_nosql": scan_nosql("/safe_nosql", "id"),
     }
     srv.shutdown()
 
@@ -293,6 +312,7 @@ def main() -> int:
         ("IDOR    /doc?id      (no ownership check)", _verdict(results["doc"], ("dast-idor",), path="/doc")),
         ("REDIR   /go?next     (echoed to Location)", _verdict(results["go"], ("dast-open-redirect",), param="next")),
         ("SSRF    /fetch?url   (fetches any URL, OOB)", _verdict(results["fetch"], ("dast-oob-ssrf",), param="url")),
+        ("NoSQLi  /nosql?id    ($where concat)", _verdict(results["nosql"], ("dast-nosqli",), param="id")),
     ]
     controls = [
         ("SAFE  /safe_search?id (parameterized)", _verdict(results["safe_search"], sqli, param="id")),
@@ -301,6 +321,7 @@ def main() -> int:
         ("SAFE  /safe_doc?id     (ownership enf.)", _verdict(results["safe_doc"], ("dast-idor",), path="/safe_doc")),
         ("SAFE  /go_safe?next    (same-origin only)", _verdict(results["go_safe"], ("dast-open-redirect",), param="next")),
         ("SAFE  /safe_fetch?url  (no outbound fetch)", _verdict(results["safe_fetch"], ("dast-oob-ssrf",), param="url")),
+        ("SAFE  /safe_nosql?id   (typed/literal)", _verdict(results["safe_nosql"], ("dast-nosqli",), param="id")),
     ]
 
     print("\n=== drag0n DAST recall / precision scorecard ===\n")
