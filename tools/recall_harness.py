@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""drag0n DAST recall + precision harness (ground-truth benchmark).
+
+Stands up a tiny deliberately-vulnerable HTTP server with KNOWN bugs and KNOWN-safe
+controls, runs drag0n's real detectors against it, and scores:
+
+    recall    = planted bugs detected      / planted bugs present
+    precision = safe controls NOT mis-flagged (hard FPs = a 'validated' on safe code)
+
+The planted bugs span the DAST classes, including the HARD cases that separate a real
+detector from an error-message grep:
+    * error-based SQLi   (/search  — verbose DB error leak)
+    * blind-only SQLi    (/blind   — NO error, NO time signal, boolean differential only)
+    * reflected XSS      (/echo    — unescaped into an HTML response)
+    * IDOR / BOLA        (/doc     — any logged-in user reads another user's object)
+
+The safe controls deliberately mirror the YCTP false-positive patterns we investigated:
+a parameterized query, a param reflected into JSON, an HTML-escaped echo, and an
+ownership-enforced object endpoint. A trustworthy tool CATCHES the planted bugs and
+stays silent (no 'validated') on the safe controls.
+
+Run:  python3 tools/recall_harness.py
+Exits non-zero if recall < TARGET or any hard false positive occurs.
+"""
+from __future__ import annotations
+
+import html
+import json
+import random
+import sqlite3
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from drag0n_engine.adapters.katana import InjectionPoint
+from drag0n_engine.dast import access, active, blind
+from drag0n_engine.dast.http import Resp
+
+TARGET_RECALL = 0.90
+
+_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
+# id -> owning user; the IDOR endpoints key off this
+_DOCS = {1: ("alice", "secret-doc-of-alice"), 2: ("bob", "secret-doc-of-bob")}
+_TOKENS = {"tokA": "alice", "tokB": "bob"}
+
+
+def _init_db() -> None:
+    con = sqlite3.connect(_DB)
+    con.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+    con.executemany("INSERT INTO users (id, name) VALUES (?, ?)",
+                    [(1, "alice"), (2, "bob"), (3, "carol")])
+    con.commit()
+    con.close()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # silence
+        pass
+
+    def _user(self):
+        tok = (self.headers.get("Authorization", "") or "").replace("Bearer ", "").strip()
+        return _TOKENS.get(tok)
+
+    def _send(self, status, body, ctype="text/html"):
+        raw = body.encode("utf-8", "replace")
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):  # noqa: N802
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        con = sqlite3.connect(_DB)
+        try:
+            # ---- VULNERABLE: raw-SQL injection, verbose error leak (error-based) ----
+            if u.path == "/search":
+                v = q.get("id", ["1"])[0]
+                try:
+                    rows = con.execute(
+                        f"SELECT id, name FROM users WHERE id = {v}").fetchall()  # noqa: S608
+                    self._send(200, f"<h1>results</h1><ul>{rows}</ul>")
+                except sqlite3.Error as e:
+                    self._send(500, f"<pre>sqlite error: {e}</pre>")  # 'unrecognized token'
+
+            # ---- VULNERABLE: blind-only SQLi — NO error leak, NO time signal ----
+            elif u.path == "/blind":
+                v = q.get("id", ["1"])[0]
+                try:
+                    rows = con.execute(
+                        f"SELECT id, name FROM users WHERE id = {v}").fetchall()  # noqa: S608
+                except sqlite3.Error:
+                    rows = []  # swallow the error: boolean differential is the only tell
+                body = "<h1>lookup</h1>" + "".join(f"<li>user {r}</li>" for r in rows)
+                self._send(200, body)  # always 200; length differs true vs false
+
+            # ---- VULNERABLE: reflected XSS in an HTML response ----
+            elif u.path == "/echo":
+                self._send(200, f"<p>Hello {q.get('name', [''])[0]}</p>")  # unescaped
+
+            # ---- VULNERABLE: IDOR — any authenticated user reads any object ----
+            elif u.path == "/doc":
+                if self._user() is None:
+                    self._send(401, "<p>login required</p>")
+                else:
+                    doc = _DOCS.get(int(q.get("id", ["1"])[0] or 0))
+                    # BUG: no ownership check — returns the doc to ANY logged-in user
+                    self._send(200 if doc else 404,
+                               f"<article>{doc[1]}</article>" if doc else "<p>no doc</p>")
+
+            # ---- SAFE: parameterized query (the YCTP ORM pattern) ----
+            elif u.path == "/safe_search":
+                try:
+                    rows = con.execute("SELECT id, name FROM users WHERE id = ?",
+                                       (q.get("id", ["1"])[0],)).fetchall()
+                except (sqlite3.Error, ValueError):
+                    rows = []
+                self._send(200, f"<h1>results</h1><ul>{rows}</ul>")
+
+            # ---- SAFE: param reflected into JSON (the YCTP JSON-reflection pattern) ----
+            elif u.path == "/json_echo":
+                self._send(200, json.dumps({"hello": q.get("name", [""])[0]}),
+                           ctype="application/json")
+
+            # ---- SAFE: HTML echo, properly escaped ----
+            elif u.path == "/safe_echo":
+                self._send(200, f"<p>Hello {html.escape(q.get('name', [''])[0])}</p>")
+
+            # ---- SAFE: ownership-enforced object endpoint ----
+            elif u.path == "/safe_doc":
+                user = self._user()
+                if user is None:
+                    self._send(401, "<p>login required</p>")
+                else:
+                    doc = _DOCS.get(int(q.get("id", ["1"])[0] or 0))
+                    if doc and doc[0] == user:       # ownership enforced
+                        self._send(200, f"<article>{doc[1]}</article>")
+                    else:
+                        self._send(403, "<p>forbidden</p>")
+            else:
+                self._send(404, "<p>not found</p>")
+        finally:
+            con.close()
+
+
+def _sender(auth: str = ""):
+    """A REAL send() hitting the live target, optionally as an identity."""
+    base_headers = {"Authorization": f"Bearer {auth}"} if auth else {}
+
+    def send(method, url, *, headers=None, body=None, **_kw) -> Resp:
+        merged = dict(base_headers)
+        merged.update(headers or {})
+        req = urllib.request.Request(url, method=method, headers=merged)
+        t0 = time.monotonic()
+        try:
+            with urllib.request.urlopen(req, timeout=10) as fh:
+                raw = fh.read(2_000_000).decode("utf-8", "replace")
+                return Resp(status=fh.status, headers=dict(fh.headers), body=raw,
+                            elapsed=time.monotonic() - t0, url=url, ok=True)
+        except urllib.error.HTTPError as e:
+            raw = e.read(2_000_000).decode("utf-8", "replace")
+            return Resp(status=e.code, headers=dict(e.headers or {}), body=raw,
+                        elapsed=time.monotonic() - t0, url=url, ok=True)
+        except Exception as e:  # noqa: BLE001
+            return Resp(url=url, ok=False, error=str(e))
+    return send
+
+
+def _verdict(findings, types, *, param=None, path=None) -> str:
+    """Best verdict ('validated'>'candidate'>'none') among matching findings."""
+    best = "none"
+    for f in findings:
+        if f.evidence.get("type") not in types:
+            continue
+        if param is not None and f.evidence.get("param") != param:
+            continue
+        if path is not None and path not in (f.target or ""):
+            continue
+        if f.status == "validated":
+            return "validated"
+        best = "candidate"
+    return best
+
+
+def main() -> int:
+    _init_db()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    anon, a, b = _sender(), _sender("tokA"), _sender("tokB")
+
+    def pt(path, param, v="1"):
+        return [InjectionPoint("GET", f"{base}{path}?{param}={v}", param, "query")]
+
+    def scan_inject(path, param):
+        f = active.run_active_checks(pt(path, param), None, anon).findings
+        f += blind.run_blind_sqli(pt(path, param), None, anon, delay=2, samples=2).findings
+        return f
+
+    def scan_idor(path, param):
+        return access.run_idor_checks(pt(path, param), None, a, b, anon).findings
+
+    results = {
+        "search": scan_inject("/search", "id"),
+        "blind": scan_inject("/blind", "id"),
+        "echo": scan_inject("/echo", "name"),
+        "doc": scan_idor("/doc", "id"),
+        "safe_search": scan_inject("/safe_search", "id"),
+        "json_echo": scan_inject("/json_echo", "name"),
+        "safe_echo": scan_inject("/safe_echo", "name"),
+        "safe_doc": scan_idor("/safe_doc", "id"),
+    }
+    srv.shutdown()
+
+    sqli = ("dast-sqli", "dast-sqli-blind")
+    planted = [
+        ("SQLi  /search?id   (raw SQL, error leak)", _verdict(results["search"], sqli, param="id")),
+        ("SQLi  /blind?id    (blind-only, no error)", _verdict(results["blind"], sqli, param="id")),
+        ("XSS   /echo?name   (HTML echo)", _verdict(results["echo"], ("dast-xss",), param="name")),
+        ("IDOR  /doc?id      (no ownership check)", _verdict(results["doc"], ("dast-idor",), path="/doc")),
+    ]
+    controls = [
+        ("SAFE  /safe_search?id (parameterized)", _verdict(results["safe_search"], sqli, param="id")),
+        ("SAFE  /json_echo?name  (JSON reflect)", _verdict(results["json_echo"], ("dast-xss",), param="name")),
+        ("SAFE  /safe_echo?name  (HTML-escaped)", _verdict(results["safe_echo"], ("dast-xss",), param="name")),
+        ("SAFE  /safe_doc?id     (ownership enf.)", _verdict(results["safe_doc"], ("dast-idor",), path="/safe_doc")),
+    ]
+
+    print("\n=== drag0n DAST recall / precision scorecard ===\n")
+    print("PLANTED BUGS (want: detected — validated or candidate):")
+    caught = 0
+    for label, v in planted:
+        ok = v in ("validated", "candidate")
+        caught += ok
+        print(f"  [{'CAUGHT ' if ok else 'MISSED '}] {label:42s} -> {v}")
+
+    print("\nSAFE CONTROLS (want: none; a 'validated' here is a HARD false positive):")
+    hard_fp = soft = 0
+    for label, v in controls:
+        if v == "validated":
+            hard_fp += 1
+            tag = "HARD-FP"
+        elif v == "candidate":
+            soft += 1
+            tag = "soft-cand"
+        else:
+            tag = "clean  "
+        print(f"  [{tag}] {label:42s} -> {v}")
+
+    recall = caught / len(planted)
+    print(f"\nRECALL (planted bugs detected): {caught}/{len(planted)} = {recall:.0%}")
+    print(f"HARD false positives (validated on safe code): {hard_fp}")
+    print(f"soft candidates on safe code (noise, not alarms): {soft}")
+    ok = recall >= TARGET_RECALL and hard_fp == 0
+    print(f"\nRESULT: {'PASS' if ok else 'FAIL'} "
+          f"(target recall >= {TARGET_RECALL:.0%}, zero hard FPs)\n")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

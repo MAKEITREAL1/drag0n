@@ -67,7 +67,11 @@ def analyze_reflection(marker: str, body: str, content_type: str) -> tuple[str, 
     if is_html and f"<{marker}>" in body:
         return "validated", "inert marker tag reflected UNENCODED in HTML context"
     if (f"&lt;{marker}&gt;" in body) or (f"&lt;{marker}" in body):
-        return "candidate", "marker reflected but HTML-encoded — injection not confirmed"
+        # The angle brackets came back HTML-encoded (&lt; / &gt;). The <marker>
+        # probe cannot execute as markup when its own delimiters are entities, so
+        # this is positive evidence of correct output-encoding, NOT reflected XSS.
+        # Suppress it (same principle as JSON suppression) rather than raise noise.
+        return "none", "reflected but HTML-encoded (&lt;&gt;) — correctly escaped, not executable"
     return "candidate", "marker value reflected; context not confirmed executable"
 
 

@@ -23,10 +23,12 @@ def test_reflection_validated_unencoded_html():
     assert v == "validated"
 
 
-def test_reflection_candidate_when_encoded():
+def test_reflection_encoded_is_suppressed():
+    """B2.16: angle brackets returned HTML-encoded (&lt;&gt;) can't execute as markup
+    — that's evidence of correct escaping, so it's suppressed, not raised."""
     m = "dr4g0nabcd"
-    v, _ = active.analyze_reflection(m, f"<div>&lt;{m}&gt;</div>", "text/html")
-    assert v == "candidate"
+    v, note = active.analyze_reflection(m, f"<div>&lt;{m}&gt;</div>", "text/html")
+    assert v == "none" and "escaped" in note.lower()
 
 
 def test_reflection_none_when_absent():
