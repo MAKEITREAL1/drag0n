@@ -37,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from drag0n_engine.adapters.katana import InjectionPoint
-from drag0n_engine.dast import access, active, blind, redirect
+from drag0n_engine.dast import access, active, blind, oob, redirect
 from drag0n_engine.dast.http import Resp
 
 TARGET_RECALL = 0.90
@@ -147,6 +147,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
+            # ---- VULNERABLE: SSRF — fetches any URL in ?url= ----
+            elif u.path == "/fetch":
+                target_url = q.get("url", [""])[0]
+                if target_url.startswith("http://"):
+                    try:
+                        urllib.request.urlopen(target_url, timeout=2).read()  # the SSRF
+                    except Exception:
+                        pass
+                self._send(200, "<p>fetched</p>")
+
+            # ---- SAFE: never fetches an off-origin URL ----
+            elif u.path == "/safe_fetch":
+                self._send(200, "<p>external fetch not allowed</p>")  # no outbound request
+
             # ---- SAFE: ownership-enforced object endpoint ----
             elif u.path == "/safe_doc":
                 user = self._user()
@@ -248,17 +262,26 @@ def main() -> int:
     def scan_redirect(path, param):
         return redirect.run_redirect_checks(pt(path, param), None, _redir_sender()).findings
 
+    def scan_ssrf(path, param):
+        col = oob.BuiltinHTTPCollector(bind_host="127.0.0.1", port=0)
+        try:
+            return oob.run_ssrf_oob(pt(path, param), None, anon, col, settle=0.4).findings
+        finally:
+            col.close()
+
     results = {
         "search": scan_inject("/search", "id"),
         "blind": scan_inject("/blind", "id"),
         "echo": scan_inject("/echo", "name"),
         "doc": scan_idor("/doc", "id"),
         "go": scan_redirect("/go", "next"),
+        "fetch": scan_ssrf("/fetch", "url"),
         "safe_search": scan_inject("/safe_search", "id"),
         "json_echo": scan_inject("/json_echo", "name"),
         "safe_echo": scan_inject("/safe_echo", "name"),
         "safe_doc": scan_idor("/safe_doc", "id"),
         "go_safe": scan_redirect("/go_safe", "next"),
+        "safe_fetch": scan_ssrf("/safe_fetch", "url"),
     }
     srv.shutdown()
 
@@ -269,6 +292,7 @@ def main() -> int:
         ("XSS     /echo?name   (HTML echo)", _verdict(results["echo"], ("dast-xss",), param="name")),
         ("IDOR    /doc?id      (no ownership check)", _verdict(results["doc"], ("dast-idor",), path="/doc")),
         ("REDIR   /go?next     (echoed to Location)", _verdict(results["go"], ("dast-open-redirect",), param="next")),
+        ("SSRF    /fetch?url   (fetches any URL, OOB)", _verdict(results["fetch"], ("dast-oob-ssrf",), param="url")),
     ]
     controls = [
         ("SAFE  /safe_search?id (parameterized)", _verdict(results["safe_search"], sqli, param="id")),
@@ -276,6 +300,7 @@ def main() -> int:
         ("SAFE  /safe_echo?name  (HTML-escaped)", _verdict(results["safe_echo"], ("dast-xss",), param="name")),
         ("SAFE  /safe_doc?id     (ownership enf.)", _verdict(results["safe_doc"], ("dast-idor",), path="/safe_doc")),
         ("SAFE  /go_safe?next    (same-origin only)", _verdict(results["go_safe"], ("dast-open-redirect",), param="next")),
+        ("SAFE  /safe_fetch?url  (no outbound fetch)", _verdict(results["safe_fetch"], ("dast-oob-ssrf",), param="url")),
     ]
 
     print("\n=== drag0n DAST recall / precision scorecard ===\n")
