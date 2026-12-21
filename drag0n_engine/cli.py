@@ -911,6 +911,23 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
         except Exception as exc:
             console.print(f"[dim]base-image-eol: skipped ({exc})[/]")
 
+    # Phase D-2 — SBOM license-risk flagging (when an SBOM was generated).
+    # syft already wrote a CycloneDX SBOM; this reads it and flags copyleft /
+    # undeclared-license risk. Offline, pure-logic. License risk is NOT a security
+    # vuln, so these land at informational severity with the legal tier named.
+    if sbom_path:
+        try:
+            from .sbom_license import check as _lic_check
+            _lic = _lic_check(sbom_path, target)
+            for _f in _lic:
+                findings.append(_f)
+            if _lic:
+                console.print(
+                    f"[cyan]sbom-license:[/] {len(_lic)} license-risk finding(s)"
+                )
+        except Exception as exc:
+            console.print(f"[dim]sbom-license: skipped ({exc})[/]")
+
     # Wire findings into the runner's run dir: stamp each with the REAL
     # audit.jsonl evidence IDs for its host, and record discovered endpoints in
     # ledger.json (so the RECON gate + dual-graph see them). Deterministic,

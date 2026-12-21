@@ -5,7 +5,8 @@ runs/
 hos.*
 ku.*
 katana*.txt
-scope-*.yaml
+scope*.yaml
+asset-graph*.json
 drag0n_run.db
 drag0n_run_artifacts/
 *.sarif
