@@ -898,6 +898,19 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
         except Exception as exc:
             console.print(f"[dim]cve-rollup: skipped ({exc})[/]")
 
+    # Phase D — base-image end-of-life (image targets only; offline, tag-based).
+    # A vuln scanner reports known CVEs; it won't tell you the whole base is EOL and
+    # will never be patched. This does, from the image tag.
+    if target.startswith("image:"):
+        try:
+            from .base_image_eol import check as _eol_check
+            _eol = _eol_check(target)
+            if _eol is not None:
+                findings.append(_eol)
+                console.print(f"[yellow]base-image:[/] {_eol.title}")
+        except Exception as exc:
+            console.print(f"[dim]base-image-eol: skipped ({exc})[/]")
+
     # Wire findings into the runner's run dir: stamp each with the REAL
     # audit.jsonl evidence IDs for its host, and record discovered endpoints in
     # ledger.json (so the RECON gate + dual-graph see them). Deterministic,
