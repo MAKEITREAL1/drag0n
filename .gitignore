@@ -1,30 +1,35 @@
-# Python
+# --- engagement data: scan reports, scope files, crawl dumps — NEVER commit ---
+runs/
+*-src*.html
+*-src*.md
+hos.*
+ku.*
+katana*.txt
+scope-*.yaml
+drag0n_run.db
+drag0n_run_artifacts/
+*.sarif
+
+# --- Python ---
 __pycache__/
 *.py[cod]
 *.egg-info/
-.pytest_cache/
-.venv/
-venv/
+.eggs/
 build/
 dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# drag0n runtime / engagement artifacts — never commit
-runs/
-drag0n_run_artifacts/
-*.db
-*.sarif
-scope.yaml
-scope.json
-config/answer-key*.json
-!config/answer-key*.template.json
+# --- virtualenvs ---
+.venv/
+venv/
+env/
 
-# OS / editor junk
-*:Zone.Identifier
+# --- editor / OS ---
+.idea/
+.vscode/
+*.swp
 .DS_Store
-
-# dev artifact
-asset-graph.json
-
-# scan reports / engagement outputs — never commit
-/*-src*.html
-/*-src*.md

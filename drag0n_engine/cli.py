@@ -1214,6 +1214,24 @@ def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> N
             console.print(f"  [dim]... and {len(params) - 40} more[/]")
 
 
+def _jwt_claims_hint(bearer: str) -> str:
+    """Decode a JWT's public claims (iss/aud/role) WITHOUT verifying — a hygiene aid
+    so the operator can eyeball whether a token is meant for this target before it is
+    sent. Never returns or logs the token itself. '' if the value isn't a JWT."""
+    import base64 as _b64
+    import json as _json
+    parts = (bearer or "").split(".")
+    if len(parts) != 3:
+        return ""
+    try:
+        pad = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = _json.loads(_b64.urlsafe_b64decode(pad))
+    except Exception:
+        return ""
+    bits = [f"{k}={claims[k]}" for k in ("iss", "aud", "role") if claims.get(k)]
+    return " ".join(bits)
+
+
 def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                   depth, max_endpoints, max_requests, headless, seed_urls=()):
     """Run the crawl + active checks (inside the proxy context if one is active)."""
@@ -1290,6 +1308,17 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     res.skipped_state_changing += blind_res.skipped_state_changing
     res.auth_required += blind_res.auth_required
     res.capped = res.capped or blind_res.capped
+
+    # B2.18 — open redirect (one benign off-origin probe per query point; no evasion).
+    # Uses a NON-following sender so the 3xx Location is visible, not auto-followed.
+    from .dast.redirect import run_redirect_checks
+    redir_send = make_sender(sc, extra_headers=auth or None, follow_redirects=False)
+    redir_res = run_redirect_checks(points, sc, redir_send,
+                                    max_requests=max_requests, allow_state_changing=allow_sc)
+    res.findings.extend(redir_res.findings)
+    res.inconclusive += redir_res.inconclusive
+    res.auth_required += redir_res.auth_required
+    res.capped = res.capped or redir_res.capped
 
     # B2.4b — IDOR/access-control, only with a second identity (A vs B vs unauth).
     if auth2:
@@ -1398,6 +1427,11 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         header_list=list(auth_headers),
     )
     authed = bool(auth)
+    if authed:
+        _hint = _jwt_claims_hint(os.getenv("DRAG0N_AUTH_BEARER", auth_bearer))
+        if _hint:
+            console.print(f"[dim]auth token claims: {_hint} — confirm this identity is "
+                          f"meant for {target} (stale token?).[/]")
     auth2 = identity_headers(
         cookie=os.getenv("DRAG0N_AUTH2_COOKIE", auth2_cookie),
         bearer=os.getenv("DRAG0N_AUTH2_BEARER", auth2_bearer),

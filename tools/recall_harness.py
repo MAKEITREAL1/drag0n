@@ -37,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from drag0n_engine.adapters.katana import InjectionPoint
-from drag0n_engine.dast import access, active, blind
+from drag0n_engine.dast import access, active, blind, redirect
 from drag0n_engine.dast.http import Resp
 
 TARGET_RECALL = 0.90
@@ -131,6 +131,22 @@ class _Handler(BaseHTTPRequestHandler):
             elif u.path == "/safe_echo":
                 self._send(200, f"<p>Hello {html.escape(q.get('name', [''])[0])}</p>")
 
+            # ---- VULNERABLE: open redirect — echoes ?next into Location ----
+            elif u.path == "/go":
+                self.send_response(302)
+                self.send_header("Location", q.get("next", ["/"])[0])  # naive: no validation
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            # ---- SAFE: redirect restricted to same-origin relative paths ----
+            elif u.path == "/go_safe":
+                nxt = q.get("next", ["/"])[0]
+                dest = nxt if (nxt.startswith("/") and not nxt.startswith("//")) else "/"
+                self.send_response(302)
+                self.send_header("Location", dest)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             # ---- SAFE: ownership-enforced object endpoint ----
             elif u.path == "/safe_doc":
                 user = self._user()
@@ -163,6 +179,29 @@ def _sender(auth: str = ""):
                 return Resp(status=fh.status, headers=dict(fh.headers), body=raw,
                             elapsed=time.monotonic() - t0, url=url, ok=True)
         except urllib.error.HTTPError as e:
+            raw = e.read(2_000_000).decode("utf-8", "replace")
+            return Resp(status=e.code, headers=dict(e.headers or {}), body=raw,
+                        elapsed=time.monotonic() - t0, url=url, ok=True)
+        except Exception as e:  # noqa: BLE001
+            return Resp(url=url, ok=False, error=str(e))
+    return send
+
+
+def _redir_sender():
+    """A NON-redirect-following sender, so the open-redirect check sees the 3xx
+    Location instead of auto-following it."""
+    from drag0n_engine.dast.http import _NoRedirectHandler
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+
+    def send(method, url, *, headers=None, body=None, **_kw) -> Resp:
+        req = urllib.request.Request(url, method=method, headers=headers or {})
+        t0 = time.monotonic()
+        try:
+            with opener.open(req, timeout=10) as fh:
+                raw = fh.read(2_000_000).decode("utf-8", "replace")
+                return Resp(status=fh.status, headers=dict(fh.headers), body=raw,
+                            elapsed=time.monotonic() - t0, url=url, ok=True)
+        except urllib.error.HTTPError as e:   # 3xx lands here (not followed)
             raw = e.read(2_000_000).decode("utf-8", "replace")
             return Resp(status=e.code, headers=dict(e.headers or {}), body=raw,
                         elapsed=time.monotonic() - t0, url=url, ok=True)
@@ -206,30 +245,37 @@ def main() -> int:
     def scan_idor(path, param):
         return access.run_idor_checks(pt(path, param), None, a, b, anon).findings
 
+    def scan_redirect(path, param):
+        return redirect.run_redirect_checks(pt(path, param), None, _redir_sender()).findings
+
     results = {
         "search": scan_inject("/search", "id"),
         "blind": scan_inject("/blind", "id"),
         "echo": scan_inject("/echo", "name"),
         "doc": scan_idor("/doc", "id"),
+        "go": scan_redirect("/go", "next"),
         "safe_search": scan_inject("/safe_search", "id"),
         "json_echo": scan_inject("/json_echo", "name"),
         "safe_echo": scan_inject("/safe_echo", "name"),
         "safe_doc": scan_idor("/safe_doc", "id"),
+        "go_safe": scan_redirect("/go_safe", "next"),
     }
     srv.shutdown()
 
     sqli = ("dast-sqli", "dast-sqli-blind")
     planted = [
-        ("SQLi  /search?id   (raw SQL, error leak)", _verdict(results["search"], sqli, param="id")),
-        ("SQLi  /blind?id    (blind-only, no error)", _verdict(results["blind"], sqli, param="id")),
-        ("XSS   /echo?name   (HTML echo)", _verdict(results["echo"], ("dast-xss",), param="name")),
-        ("IDOR  /doc?id      (no ownership check)", _verdict(results["doc"], ("dast-idor",), path="/doc")),
+        ("SQLi    /search?id   (raw SQL, error leak)", _verdict(results["search"], sqli, param="id")),
+        ("SQLi    /blind?id    (blind-only, no error)", _verdict(results["blind"], sqli, param="id")),
+        ("XSS     /echo?name   (HTML echo)", _verdict(results["echo"], ("dast-xss",), param="name")),
+        ("IDOR    /doc?id      (no ownership check)", _verdict(results["doc"], ("dast-idor",), path="/doc")),
+        ("REDIR   /go?next     (echoed to Location)", _verdict(results["go"], ("dast-open-redirect",), param="next")),
     ]
     controls = [
         ("SAFE  /safe_search?id (parameterized)", _verdict(results["safe_search"], sqli, param="id")),
         ("SAFE  /json_echo?name  (JSON reflect)", _verdict(results["json_echo"], ("dast-xss",), param="name")),
         ("SAFE  /safe_echo?name  (HTML-escaped)", _verdict(results["safe_echo"], ("dast-xss",), param="name")),
         ("SAFE  /safe_doc?id     (ownership enf.)", _verdict(results["safe_doc"], ("dast-idor",), path="/safe_doc")),
+        ("SAFE  /go_safe?next    (same-origin only)", _verdict(results["go_safe"], ("dast-open-redirect",), param="next")),
     ]
 
     print("\n=== drag0n DAST recall / precision scorecard ===\n")

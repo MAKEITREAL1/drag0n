@@ -87,8 +87,15 @@ def identity_headers(cookie: str = "", bearer: str = "",
     return h
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Do NOT follow 3xx — return the redirect response as-is (via HTTPError) so an
+    open-redirect check can read the Location header the target returned."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] = None,
-                opener=None, direct: bool = False):
+                opener=None, direct: bool = False, follow_redirects: bool = True):
     """Build the default sender (urllib through the scope proxy, rate-limited).
 
     extra_headers (e.g. an authenticated identity's Cookie/Authorization) are
@@ -102,11 +109,11 @@ def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] =
     """
     proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
     if opener is None:
-        if direct:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        else:
-            handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-            opener = urllib.request.build_opener(handler)
+        handlers = [urllib.request.ProxyHandler({})] if direct \
+            else [urllib.request.ProxyHandler({"http": proxy, "https": proxy})]
+        if not follow_redirects:
+            handlers.append(_NoRedirectHandler())
+        opener = urllib.request.build_opener(*handlers)
     base_headers = dict(extra_headers or {})
     rate = max(1, int(getattr(scope.limits, "rate_limit_per_host", 5) or 5))
     min_interval = 1.0 / rate
