@@ -1319,6 +1319,15 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     res.auth_required += nosql_res.auth_required
     res.capped = res.capped or nosql_res.capped
 
+    # B2.20 — UNION-based SQLi confirmation (in-band marker reflection; in-contract).
+    from .dast.union import run_union_sqli
+    union_res = run_union_sqli(points, sc, send, max_requests=max_requests,
+                               allow_state_changing=allow_sc)
+    res.findings.extend(union_res.findings)
+    res.inconclusive += union_res.inconclusive
+    res.auth_required += union_res.auth_required
+    res.capped = res.capped or union_res.capped
+
     # B2.18 — open redirect (one benign off-origin probe per query point; no evasion).
     # Uses a NON-following sender so the 3xx Location is visible, not auto-followed.
     from .dast.redirect import run_redirect_checks
