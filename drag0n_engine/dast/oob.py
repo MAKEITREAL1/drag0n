@@ -64,7 +64,18 @@ _OOB_META = {
     "ssrf": ("CWE-918", "Server-Side Request Forgery (confirmed)",
              "Validate/allowlist outbound request targets; block internal addresses; "
              "do not fetch user-supplied URLs where not required."),
+    "cmdi": ("CWE-78", "Blind OS command injection (confirmed)",
+             "Never pass user input to a shell; use parameterized exec APIs with an "
+             "argument vector (no shell), and an allowlist of permitted operations."),
 }
+
+
+def _cmdi_payloads(host: str) -> list:
+    """Benign command-injection canaries for several shell contexts. Each merely makes
+    a lookup to our canary host — NEVER a destructive command. Gated behind
+    allow_oob_exploit (see run_cmdi_oob)."""
+    u = f"http://{host}/d"
+    return [f";curl {u};", f"|curl {u}", f"$(curl {u})", f"`curl {u}`", f"&nslookup {host}&"]
 
 
 def _mk_oob_finding(url: str, param: str, kind: str, canary_id: str) -> Finding:
@@ -138,17 +149,88 @@ def run_ssrf_oob(points, scope, send: Callable, oob, *,
             time.sleep(settle)   # give the target time to make the back-end request
         res.findings.extend(correlate(mapping, oob.poll()))
 
+    _append_oob_coverage(res, "oob-ssrf")
+    return res
+
+
+def _append_oob_coverage(res: ActiveResult, stage: str) -> None:
     callbacks = len([f for f in res.findings if f.status == "validated"])
     res.findings.append(Finding(
-        title="DAST OOB/SSRF coverage",
+        title=f"DAST {stage} coverage",
         target="(oob checks)", source_tool="dast",
-        evidence={"type": "coverage", "stage": "oob-ssrf", "tested": res.tested,
+        evidence={"type": "coverage", "stage": stage, "tested": res.tested,
                   "inconclusive": res.inconclusive, "auth_required": res.auth_required,
                   "requests": res.requests_made, "capped": res.capped, "callbacks": callbacks},
         severity="informational", confidence=0.9, status="candidate",
-        description=(f"OOB SSRF checks: injected canaries at {res.tested} query param(s); "
-                     f"{callbacks} callback(s); {res.auth_required} behind an auth wall; "
+        description=(f"{stage} checks: tested {res.tested} query param(s); {callbacks} "
+                     f"callback(s); {res.auth_required} behind an auth wall; "
                      f"{res.inconclusive} inconclusive. A param with no callback is NOT "
-                     f"proven safe — SSRF may need a scheme/host the canary didn't match."),
+                     f"proven safe."),
     ))
+
+
+def run_cmdi_oob(points, scope, send: Callable, oob, *, allow_oob_exploit: bool = False,
+                 max_requests: int = 200, settle: float = 2.0,
+                 allow_state_changing: bool = False) -> ActiveResult:
+    """Blind OS command injection via OOB — EXPLOIT TIER, GATED.
+
+    This injects working (if benign) command-injection payloads, so it is OFF unless
+    the caller passes allow_oob_exploit=True (wired to --confirm-oob-exploit AND a scope
+    allow_oob_exploit:true). Disabled → nothing is sent; an honest coverage note says so.
+    Enabled → one canary per point, benign lookup payloads across shell contexts; a
+    callback = validated command injection.
+    """
+    res = ActiveResult()
+    if not allow_oob_exploit:
+        res.findings.append(Finding(
+            title="DAST oob-cmdi coverage",
+            target="(oob checks)", source_tool="dast",
+            evidence={"type": "coverage", "stage": "oob-cmdi", "tested": 0,
+                      "enabled": False},
+            severity="informational", confidence=0.9, status="candidate",
+            description=("OOB command-injection (exploit tier) is DISABLED — it requires "
+                         "--confirm-oob-exploit AND scope allow_oob_exploit:true. No "
+                         "command-injection payloads were sent."),
+        ))
+        return res
+
+    mapping: dict = {}
+    for p in points:
+        if not getattr(p, "param", ""):
+            continue
+        if p.location != "query":
+            if p.location in ("body", "cookie", "header") and not allow_state_changing:
+                res.skipped_state_changing += 1
+            continue
+        if res.requests_made >= max_requests:
+            res.capped = True
+            break
+        c = oob.new_canary()
+        sent_ok = False
+        for payload in _cmdi_payloads(c.host):
+            if res.requests_made >= max_requests:
+                res.capped = True
+                break
+            try:
+                r = send("GET", with_query(p.url, p.param, payload))
+                res.requests_made += 1
+                if not r.ok:
+                    res.inconclusive += 1
+                    continue
+                if is_auth_wall(r):
+                    res.auth_required += 1
+                    continue
+                sent_ok = True
+            except ScopeError:
+                res.inconclusive += 1
+                continue
+        if sent_ok:
+            res.tested += 1
+            mapping[c.id] = (p.url, p.param, "cmdi")
+
+    if mapping:
+        if settle > 0:
+            time.sleep(settle)
+        res.findings.extend(correlate(mapping, oob.poll()))
+    _append_oob_coverage(res, "oob-cmdi")
     return res

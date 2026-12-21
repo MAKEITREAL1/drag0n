@@ -65,6 +65,34 @@ def test_run_ssrf_oob_blocked_is_inconclusive():
     assert res.inconclusive >= 1
 
 
+def test_cmdi_oob_disabled_by_default_sends_nothing():
+    """The exploit tier MUST stay off unless explicitly enabled — no payloads sent."""
+    calls = []
+
+    def fake(method, url, **kw):
+        calls.append(url)
+        return Resp(status=200, body="ok", url=url)
+    res = oob.run_cmdi_oob(_pt(), None, fake, oob.MockOOBClient(), settle=0)  # allow_oob_exploit defaults False
+    assert calls == []                       # NOTHING was sent
+    assert res.tested == 0
+    cov = [f for f in res.findings if f.evidence.get("stage") == "oob-cmdi"]
+    assert cov and cov[0].evidence.get("enabled") is False
+
+
+def test_cmdi_oob_validated_on_callback_when_enabled():
+    client = oob.MockOOBClient()
+
+    def fake(method, url, **kw):
+        # a vulnerable server executes the injected command -> canary host is contacted
+        for host in client._by_host:
+            if host in url:
+                client.fire(host)
+        return Resp(status=200, body="ok", url=url)
+    res = oob.run_cmdi_oob(_pt(), None, fake, client, allow_oob_exploit=True, settle=0)
+    hits = [f for f in res.findings if f.evidence.get("type") == "dast-oob-cmdi"]
+    assert hits and hits[0].status == "validated" and hits[0].cwe == "CWE-78"
+
+
 def test_run_ssrf_oob_skips_state_changing():
     pts = [InjectionPoint("POST", "https://ex.invalid/import", "url", "body")]
     calls = []
