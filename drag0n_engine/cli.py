@@ -1215,7 +1215,7 @@ def crawl_cmd(target: str, scope_path: str, depth: int, max_endpoints: int) -> N
 
 
 def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
-                  depth, max_endpoints, max_requests, headless):
+                  depth, max_endpoints, max_requests, headless, seed_urls=()):
     """Run the crawl + active checks (inside the proxy context if one is active)."""
     from .adapters import katana
     from .dast.active import run_active_checks
@@ -1259,6 +1259,24 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     elif oa_finding is not None:
         # honesty: say we looked and didn't find one (never silent).
         console.print(f"[dim]openapi: no spec at common paths — API params may be undiscovered[/]")
+
+    # Seed endpoints — URLs the crawler can't reach (SPA routes, spec-less APIs,
+    # object-by-id URLs for the IDOR check). Fed via --seed-url/--seed-urls, parsed
+    # to injection points, scope-checked, and folded into the surface. This is how a
+    # pentester feeds a known endpoint list instead of relying on crawl recall.
+    if seed_urls:
+        seed_pts, seed_in, seed_refused = katana.points_from_seeds(seed_urls, sc, base=target)
+        added = 0
+        for p in seed_pts:
+            k = (p.method, p.url, p.param, p.location)
+            if k not in _seen_pts:
+                _seen_pts.add(k)
+                points.append(p)
+                added += 1
+        msg = f"seed: +{added} injection point(s) from {seed_in} in-scope seed URL(s)"
+        if seed_refused:
+            msg += f"; {seed_refused} out-of-scope refused"
+        console.print(f"[dim]{msg}[/]")
 
     res = run_active_checks(points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)
@@ -1339,6 +1357,14 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
 @click.option("--headless", is_flag=True, default=False,
               help="Render JavaScript with a headless browser while crawling (needs "
                    "Chromium). Finds more surface on single-page apps / SPAs, slower.")
+@click.option("--seed-url", "seed_urls_cli", multiple=True, metavar="URL",
+              help="Add an endpoint the crawler can't reach (SPA route, spec-less API, "
+                   "object-by-id URL for IDOR). Repeatable; scope-checked like any other. "
+                   "Relative paths resolve against TARGET. Include query params to test "
+                   "them, e.g. '/rest/products/search?q=1' or '/rest/basket/1'.")
+@click.option("--seed-urls", "seed_urls_file", default=None, metavar="FILE",
+              help="File of seed endpoint URLs (one per line; '#' comments allowed), "
+                   "folded into the surface alongside --seed-url.")
 @click.option("--proxy", "proxy_mode", type=click.Choice(["auto", "none"]), default="none",
               show_default=True,
               help="'auto' starts the scope-enforcing proxy for you for this run (one "
@@ -1348,7 +1374,8 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
              max_requests: int, confirm_state_changing: bool,
              auth_cookie: str, auth_bearer: str, auth_headers,
              auth2_cookie: str, auth2_bearer: str, auth2_headers,
-             headless: bool, proxy_mode: str) -> None:
+             headless: bool, seed_urls_cli, seed_urls_file: str,
+             proxy_mode: str) -> None:
     """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
 
     Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
@@ -1377,6 +1404,15 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         header_list=list(auth2_headers),
     )
 
+    # Seed endpoints: combine --seed-url (repeatable) with --seed-urls FILE.
+    seed_urls = list(seed_urls_cli)
+    if seed_urls_file:
+        try:
+            with open(seed_urls_file, encoding="utf-8") as fh:
+                seed_urls.extend(fh.read().splitlines())
+        except OSError as e:
+            console.print(f"[yellow]--seed-urls:[/] could not read {seed_urls_file}: {e}")
+
     # state-changing requires BOTH the CLI flag AND the scope to allow it
     allow_sc = bool(confirm_state_changing and getattr(sc.exploitation, "allow_state_changing", False)) \
         if hasattr(sc, "exploitation") else False
@@ -1395,7 +1431,7 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         _proxy_cm = _ctx.nullcontext()
     with _proxy_cm:
         _execute_dast(target, sc, auth, authed, auth2, allow_sc,
-                      depth, max_endpoints, max_requests, headless)
+                      depth, max_endpoints, max_requests, headless, seed_urls)
 
 
 @main.command("tui")

@@ -33,6 +33,27 @@ def test_points_dedupe():
     assert len([p for p in pts if p.param == "q"]) == 1
 
 
+def test_points_from_seeds_scope_gated_and_resolved():
+    """Seed URLs: relative paths resolve against base, every seed is scope-checked,
+    out-of-scope seeds are refused (counted, not tested), comments/blank lines ignored."""
+    class _S:
+        def check(self, url):
+            return ("good.example.invalid" in url, "")
+    seeds = [
+        "https://good.example.invalid/rest/basket/1",   # in scope, bare path (for IDOR)
+        "/rest/products/search?q=1",                    # relative -> resolved against base
+        "https://evil.example.invalid/x?y=1",           # out of scope -> refused
+        "# a comment",                                  # ignored
+        "",                                             # ignored
+    ]
+    pts, in_scope, refused = katana.points_from_seeds(
+        seeds, _S(), base="https://good.example.invalid")
+    assert in_scope == 2 and refused == 1
+    assert "q" in [p.param for p in pts]                               # query seed is injectable
+    assert any(p.location == "path" and p.param == "" for p in pts)    # bare path -> IDOR surface
+    assert all(p.source == "seed" for p in pts)                        # tagged as seeded
+
+
 def test_parse_line_shapes():
     assert katana._parse_line({"request": {"endpoint": "https://h/x", "method": "GET"}})[0] == "https://h/x"
     assert katana._parse_line({"url": "https://h/y"})[0] == "https://h/y"

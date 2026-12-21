@@ -113,6 +113,39 @@ def points_from(url: str, method: str = "GET", body: str = "",
     return out
 
 
+def points_from_seeds(seed_urls, scope, base: str = "") -> tuple:
+    """Turn operator-supplied seed URLs into injection points (scope-checked).
+
+    Seeds are endpoints a crawler can't reach — SPA routes, spec-less API paths,
+    object-by-id URLs for the IDOR check. This is how a pentester feeds drag0n a
+    known endpoint list (a Postman export, the routes they already know) instead of
+    relying on crawl recall. Relative seeds ('/rest/basket/1?x=1') are resolved
+    against `base` (the target). EVERY seed is run through scope.check — an
+    out-of-scope seed is refused and counted, never tested. Returns
+    (points, n_in_scope_seeds, n_refused). Pure of any network I/O.
+    """
+    from urllib.parse import urljoin
+    pts: list[InjectionPoint] = []
+    seen: set = set()
+    in_scope = refused = 0
+    for raw in (seed_urls or []):
+        u = (raw or "").strip()
+        if not u or u.startswith("#"):
+            continue
+        full = u if u.lower().startswith(("http://", "https://")) else urljoin(base, u)
+        ok, _why = scope.check(full)
+        if not ok:
+            refused += 1
+            continue
+        in_scope += 1
+        for p in points_from(full, source="seed"):
+            k = (p.method, p.url, p.param, p.location)
+            if k not in seen:
+                seen.add(k)
+                pts.append(p)
+    return pts, in_scope, refused
+
+
 def _parse_line(obj: dict) -> Optional[tuple[str, str, str, str]]:
     """Normalise one katana JSONL record -> (url, method, body, tag) or None."""
     if not isinstance(obj, dict):
