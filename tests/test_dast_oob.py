@@ -1,5 +1,7 @@
-"""Out-of-band SSRF detection (B2.5a) — mock collector, pure correlate, runner."""
+"""Out-of-band SSRF detection (B2.5a) — mock + built-in collector, correlate, runner."""
 
+import time as _time
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 from drag0n_engine.adapters.katana import InjectionPoint
@@ -91,6 +93,41 @@ def test_cmdi_oob_validated_on_callback_when_enabled():
     res = oob.run_cmdi_oob(_pt(), None, fake, client, allow_oob_exploit=True, settle=0)
     hits = [f for f in res.findings if f.evidence.get("type") == "dast-oob-cmdi"]
     assert hits and hits[0].status == "validated" and hits[0].cwe == "CWE-78"
+
+
+def test_builtin_http_collector_catches_real_callback():
+    """The self-contained collector records a real HTTP hit to a canary URL — the
+    offline path (no DNS, no interactsh)."""
+    col = oob.BuiltinHTTPCollector(bind_host="127.0.0.1", port=0)
+    try:
+        c = col.new_canary()
+        assert c.url.startswith("http://127.0.0.1:")
+        urllib.request.urlopen(c.url, timeout=3).read()   # target fetches the canary
+        _time.sleep(0.1)
+        assert c.id in col.poll()
+    finally:
+        col.close()
+
+
+def test_builtin_collector_ssrf_end_to_end():
+    """run_ssrf_oob + the REAL collector: a sender that actually fetches the injected
+    canary (a vulnerable SSRF) yields a validated finding — fully offline."""
+    col = oob.BuiltinHTTPCollector(bind_host="127.0.0.1", port=0)
+    try:
+        def fetching_send(method, url, **kw):
+            val = parse_qs(urlparse(url).query).get("u", [""])[0]
+            if val.startswith("http://127.0.0.1:"):
+                try:
+                    urllib.request.urlopen(val, timeout=3).read()   # the SSRF fires
+                except Exception:
+                    pass
+            return Resp(status=200, body="ok", url=url)
+        pts = [InjectionPoint("GET", "https://ex.invalid/fetch?u=1", "u", "query")]
+        res = oob.run_ssrf_oob(pts, None, fetching_send, col, settle=0.4)
+        hits = [f for f in res.findings if f.evidence.get("type") == "dast-oob-ssrf"]
+        assert hits and hits[0].status == "validated"
+    finally:
+        col.close()
 
 
 def test_run_ssrf_oob_skips_state_changing():

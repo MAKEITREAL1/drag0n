@@ -18,7 +18,10 @@ scheme/host the canary didn't match) — it is recorded as tested, never as "no 
 """
 from __future__ import annotations
 
+import http.server
 import secrets as _secrets
+import socketserver
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -60,6 +63,73 @@ class MockOOBClient:
         pass
 
 
+class BuiltinHTTPCollector:
+    """Self-contained HTTP OOB collector — zero external infra, works fully OFFLINE.
+
+    drag0n spins up a small HTTP server; a canary is ``http://<advertise>/<id>``. When
+    the target fetches it (SSRF, or an HTTP command-injection payload), the request lands
+    here and we record the id in the path. No DNS, no internet, no interactsh — only that
+    the target can reach the collector's address (the same host for a localhost target, or
+    a LAN/bridge IP the target can route to for a container). Built for YCTP's air-gapped
+    constraint. (interactsh remains an optional adapter for DNS-only classes.)
+
+    advertise_base is the URL the TARGET should hit (e.g. http://172.17.0.1:8899 for a
+    container reaching the host); it may differ from the bind address. Defaults to
+    http://127.0.0.1:<port> for a same-host target — zero configuration.
+    """
+    def __init__(self, advertise_base: str = "", bind_host: str = "127.0.0.1", port: int = 0):
+        self._fired: set = set()
+        self._lock = threading.Lock()
+        fired, lock = self._fired, self._lock
+
+        class _H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):  # silence
+                pass
+
+            def _hit(self):
+                cid = self.path.strip("/").split("/")[0].split("?")[0]
+                if cid:
+                    with lock:
+                        fired.add(cid)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+            do_GET = _hit
+            do_POST = _hit
+
+        self._srv = socketserver.ThreadingTCPServer((bind_host, port), _H)
+        self._srv.daemon_threads = True
+        self._port = self._srv.server_address[1]
+        self._advertise = (advertise_base.rstrip("/") if advertise_base
+                           else f"http://{bind_host or '127.0.0.1'}:{self._port}")
+        threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    @property
+    def advertise(self) -> str:
+        return self._advertise
+
+    def new_canary(self) -> Canary:
+        cid = _secrets.token_hex(8)
+        host = self._advertise.split("://", 1)[-1]
+        return Canary(id=cid, host=host, url=f"{self._advertise}/{cid}")
+
+    def poll(self) -> set:
+        with self._lock:
+            return set(self._fired)
+
+    def close(self) -> None:
+        try:
+            self._srv.shutdown()
+            self._srv.server_close()
+        except Exception:
+            pass
+
+
 _OOB_META = {
     "ssrf": ("CWE-918", "Server-Side Request Forgery (confirmed)",
              "Validate/allowlist outbound request targets; block internal addresses; "
@@ -70,12 +140,12 @@ _OOB_META = {
 }
 
 
-def _cmdi_payloads(host: str) -> list:
-    """Benign command-injection canaries for several shell contexts. Each merely makes
-    a lookup to our canary host — NEVER a destructive command. Gated behind
-    allow_oob_exploit (see run_cmdi_oob)."""
-    u = f"http://{host}/d"
-    return [f";curl {u};", f"|curl {u}", f"$(curl {u})", f"`curl {u}`", f"&nslookup {host}&"]
+def _cmdi_payloads(canary_url: str) -> list:
+    """Benign command-injection canaries for several shell contexts. Each merely fetches
+    our canary URL (whose path carries the unique id, so a callback is attributable) —
+    NEVER a destructive command. Gated behind allow_oob_exploit (see run_cmdi_oob)."""
+    u = canary_url
+    return [f";curl {u};", f"|curl {u}", f"$(curl {u})", f"`curl {u}`", f"&curl {u}&"]
 
 
 def _mk_oob_finding(url: str, param: str, kind: str, canary_id: str) -> Finding:
@@ -207,7 +277,7 @@ def run_cmdi_oob(points, scope, send: Callable, oob, *, allow_oob_exploit: bool 
             break
         c = oob.new_canary()
         sent_ok = False
-        for payload in _cmdi_payloads(c.host):
+        for payload in _cmdi_payloads(c.url):
             if res.requests_made >= max_requests:
                 res.capped = True
                 break

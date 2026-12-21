@@ -1233,7 +1233,8 @@ def _jwt_claims_hint(bearer: str) -> str:
 
 
 def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
-                  depth, max_endpoints, max_requests, headless, seed_urls=()):
+                  depth, max_endpoints, max_requests, headless, seed_urls=(),
+                  oob_mode="none", oob_collector="", allow_oob_exploit=False):
     """Run the crawl + active checks (inside the proxy context if one is active)."""
     from .adapters import katana
     from .dast.active import run_active_checks
@@ -1320,6 +1321,35 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     res.auth_required += redir_res.auth_required
     res.capped = res.capped or redir_res.capped
 
+    # B2.5 — out-of-band checks via drag0n's OWN built-in HTTP collector (offline-safe:
+    # no DNS, no interactsh, no internet). SSRF is in-contract; blind cmdi is the gated
+    # exploit tier (off unless --confirm-oob-exploit AND scope allow_oob_exploit).
+    if oob_mode == "auto":
+        from urllib.parse import urlparse as _urlparse
+
+        from .dast.oob import BuiltinHTTPCollector, run_cmdi_oob, run_ssrf_oob
+        # If the operator advertises a reachable address (e.g. the docker-host IP so a
+        # containerised target can call back), bind all interfaces on that port; else
+        # bind loopback and advertise 127.0.0.1 (works when the target runs on this host).
+        _oob_port = (_urlparse(oob_collector).port or 0) if oob_collector else 0
+        collector = BuiltinHTTPCollector(
+            advertise_base=oob_collector,
+            bind_host="0.0.0.0" if oob_collector else "127.0.0.1", port=_oob_port)
+        console.print(f"[dim]oob: built-in HTTP collector advertising {collector.advertise} "
+                      f"(offline, no interactsh/DNS; the target must be able to reach this "
+                      f"address — for a container pass --oob-collector http://<host-ip>:<port>)[/]")
+        try:
+            for runner, kw in ((run_ssrf_oob, {}),
+                               (run_cmdi_oob, {"allow_oob_exploit": allow_oob_exploit})):
+                r = runner(points, sc, send, collector, max_requests=max_requests,
+                           allow_state_changing=allow_sc, **kw)
+                res.findings.extend(r.findings)
+                res.inconclusive += r.inconclusive
+                res.auth_required += r.auth_required
+                res.capped = res.capped or r.capped
+        finally:
+            collector.close()
+
     # B2.4b — IDOR/access-control, only with a second identity (A vs B vs unauth).
     if auth2:
         if not authed:
@@ -1394,6 +1424,18 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
 @click.option("--seed-urls", "seed_urls_file", default=None, metavar="FILE",
               help="File of seed endpoint URLs (one per line; '#' comments allowed), "
                    "folded into the surface alongside --seed-url.")
+@click.option("--oob", "oob_mode", type=click.Choice(["auto", "none"]), default="none",
+              show_default=True,
+              help="Out-of-band checks via drag0n's built-in OFFLINE HTTP collector "
+                   "(no DNS/interactsh/internet). 'auto' runs SSRF (and gated blind cmdi).")
+@click.option("--oob-collector", default="", metavar="URL",
+              help="Base URL the TARGET should use to reach the collector, e.g. "
+                   "http://172.17.0.1:8899 for a container. Default http://127.0.0.1:<port> "
+                   "(works when the target runs on this host).")
+@click.option("--confirm-oob-exploit", is_flag=True, default=False,
+              help="Enable the OOB EXPLOIT tier (blind command injection). Also requires "
+                   "the scope to set allow_oob_exploit:true. Off by default; authorized "
+                   "targets only. Benign lookup canaries only, never destructive commands.")
 @click.option("--proxy", "proxy_mode", type=click.Choice(["auto", "none"]), default="none",
               show_default=True,
               help="'auto' starts the scope-enforcing proxy for you for this run (one "
@@ -1404,6 +1446,7 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
              auth_cookie: str, auth_bearer: str, auth_headers,
              auth2_cookie: str, auth2_bearer: str, auth2_headers,
              headless: bool, seed_urls_cli, seed_urls_file: str,
+             oob_mode: str, oob_collector: str, confirm_oob_exploit: bool,
              proxy_mode: str) -> None:
     """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
 
@@ -1454,6 +1497,13 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         console.print("[yellow]--confirm-state-changing ignored:[/] scope does not set "
                       "allow_state_changing. Testing safe methods only.")
 
+    # OOB exploit tier (blind cmdi) requires BOTH the CLI flag AND scope allow_oob_exploit.
+    allow_oob_exploit = bool(confirm_oob_exploit and getattr(sc.exploitation, "allow_oob_exploit", False)) \
+        if hasattr(sc, "exploitation") else False
+    if confirm_oob_exploit and not allow_oob_exploit:
+        console.print("[yellow]--confirm-oob-exploit ignored:[/] scope does not set "
+                      "allow_oob_exploit. OOB exploit tier (cmdi) stays off; SSRF still runs.")
+
     # --proxy auto: start the scope-enforcing proxy for this run (one command).
     import contextlib as _ctx
     import tempfile as _tmp
@@ -1465,7 +1515,8 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
         _proxy_cm = _ctx.nullcontext()
     with _proxy_cm:
         _execute_dast(target, sc, auth, authed, auth2, allow_sc,
-                      depth, max_endpoints, max_requests, headless, seed_urls)
+                      depth, max_endpoints, max_requests, headless, seed_urls,
+                      oob_mode, oob_collector, allow_oob_exploit)
 
 
 @main.command("tui")
