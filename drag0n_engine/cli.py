@@ -1025,7 +1025,11 @@ def scan(target, scope_path, db_path, severity, tags, sg_config, deep, correlate
         for f in findings:
             style = _SEV_STYLE.get(f.severity, "")
             where = f.evidence.get("matched_at") or f.evidence.get("file") or f.target
-            table.add_row(f"[{style}]{f.severity}[/]", _mesc(f.title or ""),
+            sev_txt = _mesc(f.severity or "?")
+            # only wrap in a color tag when we HAVE a style — otherwise "[]x[/]" is
+            # invalid markup (unknown severities like grype's 'negligible' crashed here)
+            sev_cell = f"[{style}]{sev_txt}[/]" if style else sev_txt
+            table.add_row(sev_cell, _mesc(f.title or ""),
                           _mesc(str(where)), _mesc(f.source_tool or ""))
         console.print(table)
 
