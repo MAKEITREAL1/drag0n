@@ -42,7 +42,7 @@ def plan(target: str, deep: bool = False, sbom: bool = False) -> Plan:
             tools.append("syft")
         return Plan(target=target, kind="image", tools=tools)
     if looks_like_path(target):
-        tools = ["semgrep", "trivy"]
+        tools = ["semgrep", "trivy", "gitleaks"]   # gitleaks = git-HISTORY secrets
         if deep:
             tools.append("vulnhuntr")  # Python-only; skipped at run time if no .py
         if sbom:
@@ -82,6 +82,9 @@ def _dispatch(tool: str, target: str, scope: Scope, **opts) -> list[Finding]:
     if tool == "vulnhuntr":
         from ..adapters import vulnhuntr
         return vulnhuntr.run(target, scope, **opts)
+    if tool == "gitleaks":
+        from ..adapters import gitleaks
+        return gitleaks.run(target, scope, **opts)
     if tool == "trivy":
         from ..adapters import trivy
         # trivy runs in "image" mode for image targets; for a source tree it runs
@@ -233,6 +236,13 @@ def supervise(
             skipped.append(tool)
             log("vulnhuntr: no Python found, skipping")
             continue
+        # gitleaks scans git HISTORY; skip it when the target is not a git repo.
+        if tool == "gitleaks":
+            from ..adapters.gitleaks import _is_git_repo
+            if not _is_git_repo(target):
+                skipped.append(tool)
+                log("gitleaks: not a git repository, skipping")
+                continue
         # Web tools run against every discovered in-scope host; non-web tools
         # (code/image) only ever run against the single target.
         targets_for_tool = web_targets if p.kind == "web" else [target]

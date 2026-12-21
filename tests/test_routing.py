@@ -44,9 +44,9 @@ def test_bare_host_routes_to_web_not_code():
 
 
 def test_deep_adds_vulnhuntr_only_when_asked():
-    # code targets: semgrep + trivy config by default; vulnhuntr only with --deep
-    assert plan("./src").tools == ["semgrep", "trivy"]
-    assert plan("./src", deep=True).tools == ["semgrep", "trivy", "vulnhuntr"]
+    # code targets: semgrep + trivy + gitleaks by default; vulnhuntr only with --deep
+    assert plan("./src").tools == ["semgrep", "trivy", "gitleaks"]
+    assert plan("./src", deep=True).tools == ["semgrep", "trivy", "gitleaks", "vulnhuntr"]
     # web targets get portscan + httpx probe + banner + nuclei, never vulnhuntr or trivy
     assert plan("example.invalid", deep=True).tools == ["portscan", "httpx", "banner", "nuclei"]
 
@@ -60,8 +60,8 @@ def test_image_routes_to_container_tools():
 
 
 def test_code_target_sbom_adds_syft():
-    assert plan("/tmp/repo", sbom=True).tools == ["semgrep", "trivy", "syft"]
-    assert plan("/tmp/repo", sbom=False).tools == ["semgrep", "trivy"]
+    assert plan("/tmp/repo", sbom=True).tools == ["semgrep", "trivy", "gitleaks", "syft"]
+    assert plan("/tmp/repo", sbom=False).tools == ["semgrep", "trivy", "gitleaks"]
 
 
 def test_has_python_detection(tmp_path):

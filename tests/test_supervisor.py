@@ -32,7 +32,7 @@ def test_plan_routes_by_target_kind(tmp_path):
     assert plan("127.0.0.1").kind == "web"            # bare IP routes to web
     assert plan("127.0.0.1").tools == ["portscan", "httpx", "banner", "nuclei"]
     assert plan(str(tmp_path)).kind == "code"
-    assert plan(str(tmp_path)).tools == ["semgrep", "trivy"]
+    assert plan(str(tmp_path)).tools == ["semgrep", "trivy", "gitleaks"]
 
 
 def test_plan_routes_image_to_container_tools(tmp_path):
