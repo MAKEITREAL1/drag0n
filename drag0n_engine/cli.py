@@ -1288,15 +1288,27 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     except ScopeError as e:
         err.print(f"[bold red]Scope error:[/] {e}")
         sys.exit(2)
+    # The crawler can be unavailable (katana missing) or error out. This used to
+    # hard-abort the scan — but a spec-described API (every FastAPI app, so YCTP)
+    # can be mapped from its OpenAPI spec below, and an operator can feed endpoints
+    # via --seed-url. So degrade gracefully: keep the crawl gap as an HONEST
+    # coverage finding and proceed on the spec/seed surface; only abort later if
+    # NOTHING yields a testable point (a coverage gap, never a clean result).
+    crawl_gap_findings: list = []
     if not crawl.ok:
+        crawl_gap_findings = list(crawl.findings)
         for f in crawl.findings:
             console.print(f"[yellow]⚠ {f.title}[/]\n  [dim]{f.description}[/]")
-        sys.exit(1)
+        console.print("[dim]crawler unavailable — trying the API's OpenAPI spec and any "
+                      "--seed-url endpoints instead (coverage gap recorded, not a clean result).[/]")
+    crawl_points = list(crawl.points) if crawl.ok else []
 
-    params = [p for p in crawl.points if p.param]
+    params = [p for p in crawl_points if p.param]
     auth_note = f"[green]authenticated[/] ({len(auth)} header(s))" if authed else "unauthenticated"
-    console.print(f"[bold]dast[/] {target} [{auth_note}]: surface = {crawl.reached} endpoint(s), "
-                  f"{len(params)} parameter(s); {crawl.out_of_scope_skipped} out-of-scope refused")
+    _reached = getattr(crawl, "reached", 0) if crawl.ok else 0
+    _oos = getattr(crawl, "out_of_scope_skipped", 0)
+    console.print(f"[bold]dast[/] {target} [{auth_note}]: surface = {_reached} endpoint(s), "
+                  f"{len(params)} parameter(s); {_oos} out-of-scope refused")
 
     send = make_sender(sc, extra_headers=auth or None)
 
@@ -1306,7 +1318,7 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     from .dast.openapi import discover as _oa_discover
     oa_send = make_sender(sc, extra_headers=auth or None, direct=True)
     oa_points, oa_finding = _oa_discover(target, oa_send)
-    points = list(crawl.points)
+    points = list(crawl_points)
     _seen_pts = {(p.method, p.url, p.param, p.location) for p in points}
     for p in oa_points:
         k = (p.method, p.url, p.param, p.location)
@@ -1338,8 +1350,18 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
             msg += f"; {seed_refused} out-of-scope refused"
         console.print(f"[dim]{msg}[/]")
 
+    # If the crawler was unavailable AND the spec import and seeds produced nothing,
+    # there is genuinely no surface to test — say so honestly and stop, rather than
+    # "scanning" an empty set (a coverage gap, never a clean result).
+    if not points:
+        console.print("[yellow]⚠ No attack surface could be mapped[/] — crawler "
+                      "unavailable, no OpenAPI spec found, and no --seed-url given. "
+                      "Nothing was tested; this is a coverage gap, not a clean result.")
+        sys.exit(1)
+
     res = run_active_checks(points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)
+    res.findings.extend(crawl_gap_findings)   # keep the crawl coverage gap visible
     if oa_finding is not None:
         res.findings.append(oa_finding)
     # B2.3 — blind SQLi (boolean + time differential) for the silent cases.
