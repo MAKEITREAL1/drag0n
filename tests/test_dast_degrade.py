@@ -96,3 +96,31 @@ def test_aborts_when_no_surface_at_all(tmp_path, monkeypatch):
                           auth2=None, allow_sc=False, depth=1, max_endpoints=10,
                           max_requests=10, headless=False, seed_urls=(), oob_mode="none")
     assert "active_points" not in rec   # checks never ran
+
+
+def test_mass_auth_block_with_token_warns_not_clean(tmp_path, monkeypatch):
+    """A supplied token that gets ~every point auth-blocked must warn, never read clean."""
+    import io
+    from rich.console import Console
+    import drag0n_engine.adapters.katana as katana_mod
+    import drag0n_engine.dast.openapi as openapi_mod
+    rec = {}
+    pts = [_Pt("GET", f"http://localhost:4444/api/{i}", "id", "query") for i in range(20)]
+    monkeypatch.setattr(katana_mod, "crawl", lambda *a, **k: _Crawl(ok=True, points=pts))
+    monkeypatch.setattr(openapi_mod, "discover", lambda *a, **k: ([], None))
+    _patch_checks(monkeypatch, rec)
+
+    import drag0n_engine.dast.active as active_mod
+
+    def active_blocked(points, *a, **k):
+        r = _Res(); r.auth_required = 60; return r   # token supplied, all walls
+    monkeypatch.setattr(active_mod, "run_active_checks", active_blocked)
+
+    buf = io.StringIO()
+    monkeypatch.setattr(cli, "console", Console(file=buf, width=240))
+    cli._execute_dast("http://localhost:4444", _scope(tmp_path),
+                      auth={"Authorization": "Bearer x"}, authed=True, auth2=None,
+                      allow_sc=False, depth=1, max_endpoints=10, max_requests=10,
+                      headless=False, seed_urls=(), oob_mode="none")
+    out = " ".join(buf.getvalue().split())   # normalize rich's word-wrap newlines
+    assert "expired or invalid" in out and "not a clean result" in out

@@ -1455,9 +1455,18 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                   f"{res.inconclusive} inconclusive, "
                   f"{res.skipped_state_changing} state-changing skipped"
                   + (" [yellow](budget hit — partial)[/]" if res.capped else ""))
+    _attempted = len([p for p in points if p.param])
     if res.auth_required and not authed:
         console.print("  [dim]tip: many params sit behind an auth wall — re-run with "
                       "--auth-bearer <token> / --auth-cookie to test them.[/]")
+    elif authed and _attempted and res.auth_required >= max(10, _attempted) and not validated:
+        # A token WAS supplied but ~every tested point still came back 401/403. Almost
+        # always an expired/invalid token (short-lived JWT), not a secure API. Say so
+        # loudly so "0 validated" is never misread as a clean bill of health.
+        console.print("  [bold yellow]⚠ a token was supplied but nearly every tested point "
+                      "was auth-blocked[/] — the token is most likely expired or invalid "
+                      "(short-lived JWT?). Re-mint a fresh token and re-run. These are "
+                      "ABSTENTIONS, not a clean result.")
     for f in sorted(vulns, key=lambda x: 0 if x.status == "validated" else 1):
         tag = "[red]VALIDATED[/]" if f.status == "validated" else "[yellow]candidate[/]"
         console.print(f"  {tag} [{f.severity}] {f.title}")
