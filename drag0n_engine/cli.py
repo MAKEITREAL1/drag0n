@@ -1476,6 +1476,7 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
     if not vulns:
         console.print("  [dim]no injection signals on tested parameters "
                       "(abstentions above are NOT clean results)[/]")
+    return res
 
 
 @main.command("dast")
@@ -1531,13 +1532,27 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
               help="'auto' starts the scope-enforcing proxy for you for this run (one "
                    "command, no separate terminal). 'none' uses $DRAG0N_HTTP_PROXY / a "
                    "proxy you started yourself.")
+@click.option("--db", "db_path", default="drag0n_run.db", show_default=True,
+              help="SQLite findings store to persist DAST results into.")
+@click.option("--run-dir", "run_dir_opt", default=None,
+              help="Run directory (runs/<name>) to write findings + ledger into. "
+                   "Default: a new runs/dast-<id>. Enables `drag0n report` on this run.")
+@click.option("--report", "report_path", default=None, metavar="FILE",
+              help="Write a Markdown report of the DAST findings to FILE.")
+@click.option("--html", "html_path", default=None, metavar="FILE",
+              help="Write an HTML report of the DAST findings to FILE.")
+@click.option("--sarif", "sarif_path", default=None, metavar="FILE",
+              help="Write a SARIF file of the DAST findings to FILE.")
+@click.option("--lang", default="en", show_default=True, type=click.Choice(["en", "ar"]),
+              help="Report language (en|ar).")
 def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
              max_requests: int, confirm_state_changing: bool,
              auth_cookie: str, auth_bearer: str, auth_headers,
              auth2_cookie: str, auth2_bearer: str, auth2_headers,
              headless: bool, seed_urls_cli, seed_urls_file: str,
              oob_mode: str, oob_collector: str, confirm_oob_exploit: bool,
-             proxy_mode: str) -> None:
+             proxy_mode: str, db_path: str, run_dir_opt, report_path,
+             html_path, sarif_path, lang: str) -> None:
     """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
 
     Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
@@ -1604,9 +1619,41 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     else:
         _proxy_cm = _ctx.nullcontext()
     with _proxy_cm:
-        _execute_dast(target, sc, auth, authed, auth2, allow_sc,
-                      depth, max_endpoints, max_requests, headless, seed_urls,
-                      oob_mode, oob_collector, allow_oob_exploit)
+        res = _execute_dast(target, sc, auth, authed, auth2, allow_sc,
+                            depth, max_endpoints, max_requests, headless, seed_urls,
+                            oob_mode, oob_collector, allow_oob_exploit)
+
+    # Persist DAST findings into the same store/report pipeline as `scan`. Previously
+    # DAST results were console-only — they could not be stored, reported, correlated,
+    # or fed to the remediation planner. Now they land in the db + a run-dir (so
+    # `drag0n report` works on them) and, on request, a Markdown/HTML/SARIF report.
+    findings = list(getattr(res, "findings", []) or [])
+    if run_dir_opt:
+        run_dir = Path(run_dir_opt)
+    else:
+        run_dir = Path("runs") / f"dast-{uuid.uuid4().hex[:12]}"
+    run_id = run_dir.name
+    (run_dir / "findings").mkdir(parents=True, exist_ok=True)
+    store = FindingStore(db_path, run_dir=run_dir)
+    try:
+        for f in findings:
+            f.run_id = run_id
+            store.add(f)
+        from .ledger import wire_findings
+        wire_findings(run_dir, findings)
+        console.print(f"[dim]stored {len(findings)} finding(s) in {db_path} "
+                      f"(run_id={run_id}); run-dir {run_dir}[/]")
+        if report_path:
+            md = build_report(run_id, store, sc, artifacts_dir=str(run_dir), lang=lang)
+            console.print(f"[green]Report written[/] -> {write_report(md, report_path)}")
+        if html_path:
+            html_doc = build_html(run_id, store, sc, artifacts_dir=str(run_dir), lang=lang)
+            console.print(f"[green]HTML report written[/] -> {write_html(html_doc, html_path)}")
+        if sarif_path:
+            write_sarif(findings, sarif_path)
+            console.print(f"[green]SARIF written[/] -> {sarif_path}")
+    finally:
+        store.close()
 
 
 @main.command("tui")
