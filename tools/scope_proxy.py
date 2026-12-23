@@ -308,6 +308,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
             upstream = socket.create_connection((host, port), timeout=15)
             self.send_response(200, "Connection Established")
             self.end_headers()
+            # CRITICAL: the client waits for this 200 before starting its TLS
+            # handshake. end_headers() only writes into wfile's buffer; without an
+            # explicit flush the 200 never reaches the client and every HTTPS request
+            # through the tunnel hangs → every active check comes back 'inconclusive'.
+            # (Plain-HTTP do_GET and the direct sender never hit this path.)
+            self.wfile.flush()
             self._tunnel(upstream)
             self.scope.governor.release(host)
         except Exception as e:
