@@ -1275,7 +1275,8 @@ def _jwt_claims_hint(bearer: str) -> str:
 
 def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                   depth, max_endpoints, max_requests, headless, seed_urls=(),
-                  oob_mode="none", oob_collector="", allow_oob_exploit=False):
+                  oob_mode="none", oob_collector="", allow_oob_exploit=False,
+                  crawl_timeout=600):
     """Run the crawl + active checks (inside the proxy context if one is active)."""
     from .adapters import katana
     from .dast.active import run_active_checks
@@ -1284,7 +1285,7 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
 
     try:
         crawl = katana.crawl(target, sc, max_depth=depth, max_endpoints=max_endpoints,
-                             headers=auth or None, headless=headless)
+                             headers=auth or None, headless=headless, timeout=crawl_timeout)
     except ScopeError as e:
         err.print(f"[bold red]Scope error:[/] {e}")
         sys.exit(2)
@@ -1488,6 +1489,9 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
               help="Cap on in-scope endpoints crawled.")
 @click.option("--max-requests", default=500, show_default=True, type=int,
               help="Cap on active-check requests (coverage marked partial if hit).")
+@click.option("--crawl-timeout", default=600, show_default=True, type=int,
+              help="Seconds the crawler may run before it's stopped. Large sites may need "
+                   "more; a partial crawl is salvaged and disclosed if the budget is hit.")
 @click.option("--confirm-state-changing", is_flag=True, default=False,
               help="Allow checks on state-changing (POST/body) points. Requires the "
                    "scope to also permit it; off by default. Use only on targets you own.")
@@ -1552,7 +1556,7 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
              headless: bool, seed_urls_cli, seed_urls_file: str,
              oob_mode: str, oob_collector: str, confirm_oob_exploit: bool,
              proxy_mode: str, db_path: str, run_dir_opt, report_path,
-             html_path, sarif_path, lang: str) -> None:
+             html_path, sarif_path, lang: str, crawl_timeout: int) -> None:
     """Crawl TARGET and run non-destructive active checks (DAST B2.1+B2.2).
 
     Maps the attack surface, then runs reflected-XSS + error-based SQLi checks on
@@ -1621,7 +1625,8 @@ def dast_cmd(target: str, scope_path: str, depth: int, max_endpoints: int,
     with _proxy_cm:
         res = _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                             depth, max_endpoints, max_requests, headless, seed_urls,
-                            oob_mode, oob_collector, allow_oob_exploit)
+                            oob_mode, oob_collector, allow_oob_exploit,
+                            crawl_timeout=crawl_timeout)
 
     # Persist DAST findings into the same store/report pipeline as `scan`. Previously
     # DAST results were console-only — they could not be stored, reported, correlated,

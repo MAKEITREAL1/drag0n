@@ -212,7 +212,7 @@ def _build_cmd(target: str, proxy_url: Optional[str], max_depth: int, timeout: i
     return cmd
 
 
-def crawl(target: str, scope: Scope, timeout: int = 180,
+def crawl(target: str, scope: Scope, timeout: int = 600,
           max_depth: int = 3, max_endpoints: int = 500,
           headers: Optional[dict] = None, headless: bool = False,
           use_proxy: bool = False) -> CrawlResult:
@@ -247,26 +247,44 @@ def crawl(target: str, scope: Scope, timeout: int = 180,
     cmd = _build_cmd(target, proxy_url, max_depth, timeout,
                      scope.limits.rate_limit_per_host, headers, headless)
 
+    def _as_text(v) -> str:
+        if isinstance(v, (bytes, bytearray)):
+            return v.decode("utf-8", "replace")
+        return v or ""
+
+    stdout = ""
+    stderr = ""
+    returncode: Optional[int] = None
+    timed_out = False
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, check=False,
             stdin=subprocess.DEVNULL, env=_proxy_env(scope, use_proxy),
         )
+        stdout, stderr, returncode = proc.stdout or "", proc.stderr or "", proc.returncode
+    except subprocess.TimeoutExpired as exc:
+        # A large site can exceed the crawl budget. katana streams -jsonl line by
+        # line, so whatever it emitted before being killed is still a real, usable
+        # (partial) surface — salvage it rather than throwing the whole crawl away.
+        timed_out = True
+        stdout, stderr = _as_text(exc.stdout), _as_text(getattr(exc, "stderr", ""))
     except Exception as exc:
+        # Genuine launch failure (binary missing, bad flag, …). Surface the full
+        # reason — never truncate the diagnostic down to uselessness.
         res.ok = False
         res.findings.append(Finding(
             title="Attack surface NOT mapped — crawler error",
             target=target, source_tool="katana",
-            evidence={"type": "coverage", "stage": "crawl", "reason": str(exc)[:200]},
+            evidence={"type": "coverage", "stage": "crawl", "reason": str(exc)[:400]},
             severity="informational", confidence=0.9, status="candidate",
-            description=(f"The crawler failed to run ({str(exc)[:160]}); the attack surface "
+            description=(f"The crawler failed to launch: {str(exc)[:300]}. The attack surface "
                          f"was NOT mapped. Treat as a coverage gap, not a clean result."),
         ))
         return res
 
     seen_urls: set = set()
     capped = False
-    for line in (proc.stdout or "").splitlines():
+    for line in stdout.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -296,18 +314,43 @@ def crawl(target: str, scope: Scope, timeout: int = 180,
 
     res.reached = len(res.endpoints)
 
-    # A non-zero exit with nothing parsed = the crawl did not really run.
-    if proc.returncode != 0 and res.reached == 0:
+    if timed_out:
+        if res.reached > 0:
+            # Partial crawl salvaged — proceed with what we have, but disclose it.
+            res.findings.append(Finding(
+                title="Crawl timed out — partial surface mapped",
+                target=target, source_tool="katana",
+                evidence={"type": "coverage", "stage": "crawl",
+                          "timeout_s": timeout, "reached": res.reached},
+                severity="informational", confidence=0.9, status="candidate",
+                description=(f"The crawler exceeded its {timeout}s budget and was stopped after "
+                             f"mapping {res.reached} endpoint(s). The surface is PARTIAL — raise "
+                             f"--crawl-timeout or lower --depth for full coverage. Not a clean result."),
+            ))
+            # res.ok stays True: a partial surface is still worth testing.
+        else:
+            res.ok = False
+            res.findings.append(Finding(
+                title="Attack surface NOT mapped — crawler timed out",
+                target=target, source_tool="katana",
+                evidence={"type": "coverage", "stage": "crawl", "timeout_s": timeout},
+                severity="informational", confidence=0.9, status="candidate",
+                description=(f"The crawler exceeded its {timeout}s budget before mapping anything. "
+                             f"Raise --crawl-timeout or lower --depth. Coverage gap, not a clean result."),
+            ))
+            return res
+    elif returncode not in (0, None) and res.reached == 0:
+        # A non-zero exit with nothing parsed = the crawl did not really run.
         res.ok = False
         res.findings.append(Finding(
             title="Attack surface NOT mapped — crawler exited with no usable output",
             target=target, source_tool="katana",
             evidence={"type": "coverage", "stage": "crawl",
-                      "exit": proc.returncode,
-                      "stderr": (proc.stderr or "")[:200]},
+                      "exit": returncode, "stderr": (stderr or "")[:300]},
             severity="informational", confidence=0.8, status="candidate",
-            description=("The crawler exited without usable output; the attack surface was "
-                         "NOT mapped. Coverage gap, not a clean result."),
+            description=(f"The crawler exited ({returncode}) without usable output; stderr: "
+                         f"{(stderr or '')[:200]!r}. The attack surface was NOT mapped. "
+                         f"Coverage gap, not a clean result."),
         ))
         return res
 
