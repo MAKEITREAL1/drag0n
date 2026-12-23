@@ -187,10 +187,16 @@ class Scope:
         except Exception:
             return False
 
-    def rate_ok(self, host, method):
+    def rate_ok(self, host, method, max_wait=20.0):
+        # THROTTLE, don't REJECT: a scope rate limit should pace the scanner, not
+        # turn its own in-scope requests into 429s. Rejecting did exactly that —
+        # ~94% of probes came back 429 and were counted as 'inconclusive', gutting
+        # coverage. Block until a token frees (polling the governor), up to
+        # max_wait; only then abstain (a genuinely stuck host, not a paced one).
+        deadline = time.time() + max_wait
         ok, reason, wait = self.governor.check(host, method)
-        if not ok and wait > 0:
-            time.sleep(min(wait, 0.5))
+        while not ok and time.time() < deadline:
+            time.sleep(min(max(wait, 0.05), 0.5))
             ok, reason, wait = self.governor.check(host, method)
         with self.lock:
             self.last_governor = {"decision": reason, "host": host, "wait": round(wait, 3)}
