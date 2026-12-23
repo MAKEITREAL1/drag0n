@@ -66,12 +66,27 @@ def is_available() -> bool:
     return bool(shutil.which(_binary()) or os.getenv("DRAG0N_KATANA_BIN"))
 
 
-def _proxy_env(scope: Scope) -> dict:
+def _proxy_env(scope: Scope, use_proxy: bool) -> dict:
+    """Environment for the katana subprocess.
+
+    When use_proxy is True, force katana through the scope proxy (HTTP(S)_PROXY).
+    When False (the default crawl mode), katana must run DIRECT — so strip any
+    inherited proxy vars, because katana (Go) honors HTTP(S)_PROXY from the
+    environment and would otherwise route its concurrent fetches through the
+    threaded Python scope proxy, which strangles them and fails outright on
+    external HTTPS. Scope is still enforced natively via -fs fqdn + scope.check.
+    """
     env = os.environ.copy()
-    proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
-    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-        env[k] = proxy
-    env["NO_PROXY"] = env["no_proxy"] = ""
+    proxy_keys = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+    if use_proxy:
+        proxy = os.getenv("DRAG0N_HTTP_PROXY", "http://127.0.0.1:8899")
+        for k in proxy_keys:
+            env[k] = proxy
+        env["NO_PROXY"] = env["no_proxy"] = ""
+    else:
+        for k in proxy_keys:
+            env.pop(k, None)          # ensure a truly direct crawl
+        env["NO_PROXY"] = env["no_proxy"] = "*"
     return env
 
 
@@ -235,7 +250,7 @@ def crawl(target: str, scope: Scope, timeout: int = 180,
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, check=False,
-            stdin=subprocess.DEVNULL, env=_proxy_env(scope),
+            stdin=subprocess.DEVNULL, env=_proxy_env(scope, use_proxy),
         )
     except Exception as exc:
         res.ok = False
