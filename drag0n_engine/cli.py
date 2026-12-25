@@ -1215,6 +1215,45 @@ def report_cmd(run_dir, lang, report_path, html_path, engagement):
     console.print(f"[dim]{model.total} finding(s) from {run_dir} (lang={lang})[/]")
 
 
+@main.command("assess")
+@click.option("--run-dir", "run_dir", required=True,
+              help="Runner run directory (runs/<name>) to assess.")
+@click.option("--lang", type=click.Choice(["en", "ar"]), default="en", show_default=True,
+              help="Assessment language ('ar' = right-to-left Arabic).")
+@click.option("--out", "out_path", default=None,
+              help="Write the assessment Markdown here (default: run-dir/assessment.<lang>.md).")
+@click.option("--engagement", default=None,
+              help="Engagement name override (else from scope.json / run name).")
+@click.option("--offline", is_flag=True,
+              help="Enable offline local-model enrichment of the executive summary "
+                   "(fail-closed; never changes verdicts/counts; secrets never sent).")
+def assess_cmd(run_dir, lang, out_path, engagement, offline):
+    """Agent-written bilingual assessment: executive summary + prioritised findings.
+
+    Deterministic by default. With --offline, an available local model enriches ONLY
+    the executive-summary prose; it never changes a verdict, severity, or count, and
+    it falls closed to the deterministic text on any problem. The authoritative
+    counts are always rendered deterministically."""
+    import dataclasses as _dc
+    from .report.model import extract_model_from_run_dir
+    from .report_agent import build_assessment, render_assessment_markdown
+    model = extract_model_from_run_dir(run_dir, engagement=engagement)
+    router = None
+    if offline:
+        try:
+            from .router import Router, RouterConfig
+            router = Router(_dc.replace(RouterConfig.from_env(), offline=True))
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[yellow]offline enrichment unavailable ({e}); using deterministic text[/]")
+    a = build_assessment(model, lang=lang, router=router)
+    md = render_assessment_markdown(model, a, lang)
+    out_path = out_path or os.path.join(run_dir, f"assessment.{lang}.md")
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(md)
+    console.print(f"[green]Assessment written[/] -> {out_path}  "
+                  f"[dim](exec summary: {a.source}; {model.total} finding(s), lang={lang})[/]")
+
+
 @main.command("diff")
 @click.argument("run_a")
 @click.argument("run_b")
