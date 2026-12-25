@@ -262,5 +262,39 @@ class FindingStore:
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0]
 
+    def run_summary(self) -> list[dict]:
+        """Per-run tallies for run management (newest first). The store is cumulative
+        — every scan appends and nothing is auto-removed — so this is how an operator
+        sees what has piled up and decides what to prune."""
+        rows = self._conn.execute(
+            """
+            SELECT COALESCE(run_id, '(unnamed)') AS run_id,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN status='validated' THEN 1 ELSE 0 END) AS validated,
+                   SUM(CASE WHEN status!='validated' THEN 1 ELSE 0 END) AS other,
+                   MAX(created_at) AS last_at
+            FROM findings GROUP BY COALESCE(run_id, '(unnamed)')
+            ORDER BY last_at DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_run(self, run_id: str) -> int:
+        """Delete all findings for one run_id. Returns the number removed.
+        '(unnamed)' targets rows whose run_id is NULL."""
+        if run_id == "(unnamed)":
+            cur = self._conn.execute("DELETE FROM findings WHERE run_id IS NULL")
+        else:
+            cur = self._conn.execute("DELETE FROM findings WHERE run_id = ?", (run_id,))
+        self._conn.commit()
+        return cur.rowcount
+
+    def purge_all(self) -> int:
+        """Delete every finding in the store. Returns the number removed."""
+        n = self.count()
+        self._conn.execute("DELETE FROM findings")
+        self._conn.commit()
+        return n
+
     def close(self) -> None:
         self._conn.close()

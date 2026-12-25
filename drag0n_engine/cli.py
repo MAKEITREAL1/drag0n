@@ -578,6 +578,90 @@ def scope_check(targets: tuple[str, ...], scope_path: str) -> None:
     sys.exit(1 if any_out else 0)
 
 
+@main.group()
+def runs() -> None:
+    """Inspect and prune stored scan runs. The findings DB is CUMULATIVE — every
+    scan appends to it and nothing is auto-removed — so old runs pile up until you
+    prune them here. (Deleting run-dirs or reports does NOT touch this DB.)"""
+
+
+@runs.command("list")
+@click.option("--db", "db_path", default="drag0n_run.db", show_default=True,
+              help="Findings DB to inspect.")
+def runs_list(db_path: str) -> None:
+    """List every stored run with its tier counts (newest first)."""
+    if not os.path.exists(db_path):
+        console.print(f"[yellow]no findings DB at {db_path}[/] — nothing stored yet.")
+        return
+    store = FindingStore(db_path)
+    try:
+        summary = store.run_summary()
+    finally:
+        store.close()
+    if not summary:
+        console.print("no runs stored.")
+        return
+    from datetime import datetime, timezone
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("run_id")
+    table.add_column("validated", justify="right")
+    table.add_column("other", justify="right")
+    table.add_column("total", justify="right")
+    table.add_column("last finding")
+    for r in summary:
+        try:
+            ts = datetime.fromtimestamp(r["last_at"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            ts = ""
+        table.add_row(r["run_id"], str(r["validated"]), str(r["other"]), str(r["total"]), ts)
+    console.print(table)
+    console.print(f"[dim]{len(summary)} run(s). Prune with 'drag0n runs rm <run_id>' "
+                  f"or clear all with 'drag0n runs purge'.[/]")
+
+
+@runs.command("rm")
+@click.argument("run_id")
+@click.option("--db", "db_path", default="drag0n_run.db", show_default=True,
+              help="Findings DB to prune.")
+@click.option("--yes", is_flag=True, help="Skip the confirmation prompt.")
+def runs_rm(run_id: str, db_path: str, yes: bool) -> None:
+    """Delete all stored findings for one RUN_ID (use '(unnamed)' for null run_id)."""
+    if not os.path.exists(db_path):
+        console.print(f"[yellow]no findings DB at {db_path}[/].")
+        return
+    if not yes and not click.confirm(f"Delete all findings for run '{run_id}' from {db_path}?"):
+        console.print("aborted.")
+        return
+    store = FindingStore(db_path)
+    try:
+        removed = store.delete_run(run_id)
+    finally:
+        store.close()
+    console.print(f"[green]removed {removed} finding(s)[/] for run '{run_id}'.")
+
+
+@runs.command("purge")
+@click.option("--db", "db_path", default="drag0n_run.db", show_default=True,
+              help="Findings DB to clear.")
+@click.option("--yes", is_flag=True, help="Skip the confirmation prompt.")
+def runs_purge(db_path: str, yes: bool) -> None:
+    """Delete EVERY stored finding (clears the whole cumulative DB)."""
+    if not os.path.exists(db_path):
+        console.print(f"[yellow]no findings DB at {db_path}[/].")
+        return
+    store = FindingStore(db_path)
+    try:
+        total = store.count()
+        if not yes and not click.confirm(
+                f"Delete ALL {total} finding(s) from {db_path}? This cannot be undone."):
+            console.print("aborted.")
+            return
+        removed = store.purge_all()
+    finally:
+        store.close()
+    console.print(f"[green]purged {removed} finding(s)[/] from {db_path}.")
+
+
 _SEV_ORDER = {"critical": 4, "high": 3, "medium": 2, "low": 1, "informational": 0}
 _SEV_STYLE = {
     "critical": "bold red", "high": "red", "medium": "yellow",
