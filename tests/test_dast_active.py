@@ -78,8 +78,10 @@ def test_runner_finds_validated_xss_and_sqli():
             marker = q[1:-1]
             return Resp(status=200, headers={"Content-Type": "text/html"},
                         body=f"<p><{marker}></p>", url=url)
-        # SQLi: baseline (?q=1) clean, single-quote probe (?q=1') errors
-        if q.endswith("'"):
+        # SQLi: a REAL quote-dependent break — an UNBALANCED quote (1') errors, a
+        # BALANCED pair (1'') recovers. (The balanced-quote control re-sends 1'' and
+        # requires the error to clear before validating.)
+        if q.count("'") % 2 == 1:
             return Resp(status=500, headers={"Content-Type": "text/html"},
                         body="You have an error in your SQL syntax near", url=url)
         return Resp(status=200, headers={"Content-Type": "text/html"}, body="normal", url=url)

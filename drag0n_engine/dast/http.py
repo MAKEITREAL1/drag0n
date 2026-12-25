@@ -66,6 +66,35 @@ def with_query(url: str, param: str, value: str) -> str:
     return urlunparse(parts._replace(query=urlencode(q)))
 
 
+# File extensions a server returns as static bytes (no server-side query handling),
+# and CDN/infra path prefixes that are never the target application. A query param
+# on these — a ?ver= cache-buster on a stylesheet, Cloudflare's ?ray= on
+# /cdn-cgi/ — is NOT injectable surface: probing it only manufactures false
+# positives, e.g. a time-based "SQLi" on a static .js served from a CDN edge, where
+# the latency is pure network jitter, not a query sleeping. Active injection checks
+# skip these points and disclose the exclusion (never counted as "clean").
+_STATIC_EXTENSIONS = (
+    ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+    ".webp", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ".mp4", ".webm", ".mp3", ".wav", ".ogg", ".pdf", ".zip", ".gz", ".tgz",
+)
+_INFRA_PATH_MARKERS = ("/cdn-cgi/",)
+
+
+def is_probably_static(url: str) -> bool:
+    """True if the URL's PATH is a static asset or CDN/infra endpoint — not
+    injectable application surface. Pure. Judges the path only (ignores the query),
+    so '/app.css?ver=1' is static but '/download?file=x.css' is not (its path is
+    '/download')."""
+    try:
+        path = urlparse(url).path.lower()
+    except Exception:
+        return False
+    if any(m in path for m in _INFRA_PATH_MARKERS):
+        return True
+    return path.endswith(_STATIC_EXTENSIONS)
+
+
 def identity_headers(cookie: str = "", bearer: str = "",
                      header_list: Optional[list] = None) -> dict:
     """Assemble auth headers for an identity (pure, testable).

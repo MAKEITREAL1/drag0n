@@ -5,6 +5,13 @@ unique marker comes back in the response, attacker-controlled SQL output reached
 confirmed, no inference. Complements the error-based and blind checks by UPGRADING a param
 to `validated` with a reproducible in-band PoC.
 
+CRITICAL precision guard — the reflection control: the marker is part of the injected
+*value*, so an endpoint that simply echoes input back (any reflective / XSS-style page)
+would return the marker with NO SQL executing. Before validating, the same marker is sent as
+a BARE value (no UNION syntax); if it still reflects, the page just mirrors input and the
+UNION reflection is NOT proof. Only a marker that appears via the UNION payload but NOT via
+plain reflection is counted as in-band SQL injection.
+
 Non-destructive and in-contract: a `UNION SELECT` of constant markers is a read-only query —
 no data written, no evasion. We brute the column count up to `max_cols` across a couple of
 quoting contexts, break on the first reflection, and respect the request budget. No marker
@@ -94,6 +101,19 @@ def run_union_sqli(points, scope, send: Callable, *, max_cols: int = 8,
                         res.auth_required += 1
                         break
                     if marker in (r.body or "") and marker not in base_body:
+                        # Reflection control: send the SAME marker as a BARE value
+                        # (no UNION SQL). If it still comes back, the endpoint echoes
+                        # input verbatim (reflective/XSS-style) and the marker is NOT
+                        # proof a UNION query ran. Only a marker returned via the UNION
+                        # payload but NOT via plain reflection is in-band SQL proof.
+                        if res.requests_made + 1 > max_requests:
+                            res.capped = True
+                            break
+                        ctrl = send("GET", with_query(p.url, p.param, marker))
+                        res.requests_made += 1
+                        if (not ctrl.ok) or (marker in (ctrl.body or "")):
+                            found = True   # echoed verbatim (or can't disprove) → abstain
+                            break
                         res.findings.append(_mk(p, marker, ncols, purl))
                         found = True
                         break

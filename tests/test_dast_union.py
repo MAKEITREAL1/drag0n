@@ -57,6 +57,18 @@ def test_union_marker_in_baseline_is_not_a_hit():
     assert any(f.evidence.get("stage") == "union" for f in res.findings)
 
 
+def test_union_not_validated_on_reflective_endpoint():
+    # A reflective / XSS-style endpoint echoes ANY value back. The UNION marker
+    # reflects — but so does the bare-marker control, so it is NOT SQL proof and
+    # must NOT validate. (Regression: before the reflection control, every echo
+    # endpoint false-validated as UNION SQLi.)
+    def fake(method, url, **kw):
+        return Resp(status=200, body=f"<p>You searched: {_id(url)}</p>", url=url)
+    res = union.run_union_sqli(_pt(), None, fake, max_cols=4)
+    assert not [f for f in res.findings if f.evidence.get("type") == "dast-sqli-union"], \
+        "a reflective echo endpoint must not validate as UNION SQLi"
+
+
 def test_union_skips_state_changing():
     pts = [InjectionPoint("POST", "https://ex.invalid/x", "id", "body")]
     calls = []

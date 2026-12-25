@@ -22,6 +22,7 @@ Pure detection logic (no network); the runner injects the sender.
 """
 from __future__ import annotations
 
+import re as _re
 import secrets as _secrets
 from typing import Callable
 from urllib.parse import urlparse
@@ -72,12 +73,27 @@ def analyze_redirect(marker_host: str, resp) -> tuple[str, str]:
                     f"HTTP {resp.status} Location sends the user to attacker-controlled "
                     f"host '{host}' (off-origin)")
     body = getattr(resp, "body", "") or ""
-    if marker_host in body:
-        low = body.lower()
-        if ("http-equiv" in low and "refresh" in low) or "location" in low or "window.location" in low:
+    if marker_host and marker_host in body:
+        # The marker must sit INSIDE an actual client-side redirect SINK, not merely
+        # be co-present somewhere on a page that happens to also contain the word
+        # "location" in unrelated inline JS (true of almost every WordPress page —
+        # the cause of the ?p= open-redirect false-positive storm). Require the
+        # marker within a meta-refresh content=...url=, or assigned to
+        # (window.)location / location.href / location.replace|assign(...).
+        mh = _re.escape(marker_host)
+        meta = _re.search(
+            r'http-equiv\s*=\s*["\']?\s*refresh[^>]*content\s*=\s*["\'][^"\']*' + mh,
+            body, _re.I)
+        js = _re.search(
+            r'(?:window\.)?location(?:\.(?:href|replace|assign))?\s*(?:=|\()\s*'
+            r'["\'][^"\']*' + mh, body, _re.I)
+        if meta or js:
             return ("candidate",
-                    "marker URL reflected in a client-side redirect context "
+                    "marker URL sits inside a client-side redirect sink "
                     "(meta-refresh / JS location) — browser-side, unconfirmed")
+        return ("none",
+                "marker value reflected in the body but not inside a redirect sink — "
+                "not an open redirect (e.g. echoed into a canonical link)")
     return "none", ""
 
 

@@ -1,0 +1,36 @@
+# drag0n self-test range scope — authorizes the LOCAL loopback target only.
+# This is your own machine; the target app is deliberately vulnerable and binds
+# to 127.0.0.1 only. Keep this file next to where you launch drag0n.
+engagement: "drag0n self-test range (local)"
+
+authorized: true
+authorized_by: "self-test (local loopback only)"
+authorized_date: "2026-12-25"
+
+targets:
+  domains:
+    - "localhost"
+  allow_subdomains: false
+  ip_ranges:
+    - "127.0.0.1/32"
+    - "::1/128"
+  repo_paths:
+    - "./"
+  images: []
+
+limits:
+  allow_destructive: false
+  spend_cap_usd: 1.0
+  # High on purpose: this is localhost, so pace nothing — keep the self-test fast.
+  rate_limit_per_host: 50
+
+exploitation:
+  allow_exploitation: false
+  authorized_by: ""
+  authorized_date: ""
+  allow_state_changing: false
+  approved_state_changing_actions: []
+  max_requests: 500
+  max_duration_seconds: 300
+  max_turns: 20
+  spend_cap_usd: 1.0

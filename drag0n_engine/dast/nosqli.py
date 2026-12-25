@@ -28,10 +28,17 @@ from .active import ActiveResult, is_auth_wall
 from .blind import _same
 from .http import with_query
 
+# NoSQL-SPECIFIC error signatures only. The previous list also carried generic
+# JS/parser errors — SyntaxError, "not a function", "unexpected token",
+# "unterminated string", "failed to parse" — which are NOT NoSQL-specific: a
+# reflected quote that trips any inline JS, or a generic framework 500 page, emits
+# them with no database involved. On their own they validated a "NoSQL injection"
+# on ordinary pages (the same cry-wolf class as a time-SQLi on a static CDN asset).
+# A real Mongo/engine error always carries one of these engine-specific markers, so
+# keeping only these holds precision without losing a genuine NoSQL error.
 _NOSQL_SIGNATURES = [re.compile(p, re.I) for p in (
-    r"mongo\w*error", r"\$where", r"\bBSON\b", r"marsdb", r"unexpected token",
-    r"unterminated string", r"failed to parse", r"CastError", r"E11000",
-    r"SyntaxError", r"MongoNetworkError", r"not a function",
+    r"mongo\w*error", r"MongoServerError", r"MongoNetworkError", r"\$where",
+    r"\bBSON\b", r"marsdb", r"\bE11000\b", r"CastError",
 )]
 
 # Breaks a JS `$where` string context to elicit a parser/engine error.

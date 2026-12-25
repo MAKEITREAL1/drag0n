@@ -89,26 +89,73 @@ def boolean_verdict(base: Resp, true_r: Resp, false_r: Resp) -> tuple[str, str]:
 
 
 def timing_confirms(base: list, probe: list, control: list, delay: float) -> tuple[str, str]:
-    """Time-based differential with a SLEEP(0) control. Pure.
+    """Time-based differential with a SLEEP(0) control. Pure, VARIANCE-AWARE.
 
-    validated — every delay probe exceeds baseline + 0.6·delay AND the control
-    (SLEEP(0)) does NOT (so the latency tracks the injected delay, not a slow box).
-    candidate — the median delay probe exceeds the threshold but not every trial.
-    none — no delay signal, too few samples, or the control was also slow (noise).
+    A fixed "baseline median + 0.6·delay" threshold false-positives on jittery
+    hosts (CDN edges, per-request TLS tunnels) whose baseline itself swings as much
+    as the injected delay. The real discriminators used here:
+
+      * every delay probe must beat the WORST (max) baseline sample, not the
+        median, by a margin — so a wide/noisy baseline automatically raises the bar;
+      * the probe's excess over baseline must also clear several standard deviations
+        of the baseline's own jitter (statistical significance, not a lucky sample);
+      * the SLEEP(0) control must look like the baseline (a slow box fails this).
+
+    validated — all of the above hold (caller still corroborates with a
+    dose-response second delay). candidate — a softer median signal. none — no
+    signal, too few samples, or noise.
     """
-    if len(probe) < 2 or not base:
+    if len(probe) < 2 or len(base) < 2:
         return "none", "insufficient timing samples"
-    b = statistics.median(base)
-    thr = b + delay * 0.6
-    if control and statistics.median(control) >= b + delay * 0.5:
+    b_med = statistics.median(base)
+    b_max = max(base)
+    # Jitter floor: how much the baseline alone varies. A real sleep must stand out
+    # ABOVE this noise, not within it. pstdev over >=2 samples; a small absolute
+    # floor guards against a deceptively tight 2-sample baseline.
+    jitter = max(statistics.pstdev(base), 0.15)
+    # Significance margin: beat the worst baseline by at least half the delay AND by
+    # at least 3σ of the baseline jitter — whichever is LARGER. On a noisy host the
+    # 3σ term dominates and suppresses the jitter FP; on a quiet host the delay term
+    # dominates and keeps sensitivity.
+    margin = max(delay * 0.5, 3.0 * jitter)
+    thr = b_max + margin
+    # Control must resemble the baseline; if SLEEP(0) is itself elevated the latency
+    # is the host being slow, not a query sleeping.
+    if control and statistics.median(control) >= b_med + delay * 0.5:
         return "none", "SLEEP(0) control was also slow — latency is noise, not injection"
     if all(p >= thr for p in probe):
         return ("validated",
-                f"all {len(probe)} delay probes exceeded baseline+{delay * 0.6:.1f}s; "
-                f"SLEEP(0) control did not")
+                f"all {len(probe)} delay probes exceeded worst-baseline+{margin:.1f}s "
+                f"(>=3σ jitter {jitter:.2f}s); SLEEP(0) control did not")
+    # Softer signal: median probe clears the variance-aware threshold but not every
+    # trial. A review candidate, never asserted.
     if statistics.median(probe) >= thr:
-        return "candidate", "median delay exceeded threshold but not every trial — review"
+        return "candidate", "median delay exceeded the variance-aware threshold but not every trial — review"
     return "none", ""
+
+
+def dose_response_confirms(d1_probe: list, d2_probe: list, base: list,
+                           d1: float, d2: float) -> bool:
+    """Does the measured delay SCALE with the requested sleep? Pure.
+
+    A real conditional sleep is linear: SLEEP(2d) delays ~2× what SLEEP(d) does.
+    Network jitter does not scale with a number inside the payload. So a validated
+    time-based signal is corroborated only if doubling the requested delay roughly
+    doubles the observed excess over baseline. This is the single strongest
+    discriminator between a true time-based SQLi and latency noise.
+    """
+    if not d1_probe or not d2_probe or not base or d2 <= d1:
+        return False
+    b = statistics.median(base)
+    e1 = statistics.median(d1_probe) - b    # excess latency at delay d1
+    e2 = statistics.median(d2_probe) - b    # excess latency at delay d2
+    if e1 <= 0 or e2 <= 0:
+        return False
+    # The longer sleep must produce a clearly larger delay, tracking the ratio d2/d1
+    # (allow slack for overhead/jitter: at least 1.5× when the request doubles).
+    ratio = e2 / e1
+    want = (d2 / d1)
+    return e2 > e1 and ratio >= max(1.5, want * 0.6)
 
 
 def _mk_finding(param: str, url: str, verdict: str, kind: str, note: str,
@@ -160,10 +207,32 @@ def _time_probe(p, send: Callable, delay: int, samples: int) -> tuple:
         if rc.ok:
             ctrl_lat.append(rc.elapsed)
         verdict, note = timing_confirms(base_lat, probe_lat, ctrl_lat, delay)
-        if verdict != "none":
-            poc = (f"delay GET {with_query(p.url, p.param, d_tmpl.format(v='1', d=delay))} "
-                   f"→ {probe_lat}s vs baseline {base_lat}s, control {ctrl_lat}s")
-            return verdict, note, poc, nreq
+        base_poc = (f"delay GET {with_query(p.url, p.param, d_tmpl.format(v='1', d=delay))} "
+                    f"→ {probe_lat}s vs baseline {base_lat}s, control {ctrl_lat}s")
+        if verdict == "validated":
+            # Dose-response corroboration: double the requested sleep and require the
+            # observed delay to SCALE. A real conditional sleep is linear; network
+            # jitter does not grow with the number inside the payload. This is what
+            # would have caught the Cloudflare main.js?ray= false positive.
+            d2 = delay * 2
+            probe2: list = []
+            for _ in range(samples):
+                r2 = send("GET", with_query(p.url, p.param, d_tmpl.format(v="1", d=d2)))
+                nreq += 1
+                if not r2.ok:
+                    probe2 = []
+                    break
+                probe2.append(r2.elapsed)
+            if probe2 and dose_response_confirms(probe_lat, probe2, base_lat, delay, d2):
+                return ("validated", note + "; dose-response confirmed (delay scaled with the sleep)",
+                        base_poc + f"; SLEEP({d2}) → {probe2}s (delay scales → SQL time injection)", nreq)
+            # Looked validated on the fixed probe but did NOT scale → jitter, not SQL.
+            return ("candidate",
+                    note + "; but the delay did NOT scale when the sleep was doubled — "
+                    "likely latency jitter (CDN/network), not a time-based injection",
+                    base_poc + f"; SLEEP({d2}) → {probe2}s did NOT scale", nreq)
+        if verdict == "candidate":
+            return "candidate", note, base_poc, nreq
     return "none", "", "", nreq
 
 

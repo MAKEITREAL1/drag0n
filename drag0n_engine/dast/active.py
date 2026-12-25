@@ -25,10 +25,58 @@ import re
 import secrets as _secrets
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+from urllib.parse import parse_qsl, urlparse
 
 from ..findings import Finding
 from ..scope import ScopeError
 from .http import Resp, with_query
+
+
+def _coalesce_key(f) -> tuple:
+    ev = f.evidence or {}
+    u = urlparse(f.target or "")
+    qkeys = tuple(sorted(k for k, _ in parse_qsl(u.query, keep_blank_values=True)))
+    return (ev.get("type", ""), ev.get("param", ""), u.netloc.lower(), u.path, qkeys)
+
+
+def coalesce_findings(findings: list) -> list:
+    """Collapse near-identical candidate/validated findings that differ only by a
+    query VALUE — e.g. one reflected WordPress ?p= parameter reported once per post
+    id (?p=6747, ?p=6805, …). Thirty-five identical candidates read as FP spam and
+    bury any real signal. Groups by (check type, param, host, path, query-keys),
+    keeps ONE representative (a validated beats a candidate), and records the
+    occurrence count + sample URLs. Coverage/informational findings and anything
+    without a param pass through untouched. Order-preserving and pure."""
+    out: list = []
+    groups: dict = {}
+    order: list = []
+    for f in findings:
+        ev = f.evidence or {}
+        t = ev.get("type", "")
+        if not t.startswith("dast-") or not ev.get("param") \
+                or f.status not in ("candidate", "validated"):
+            out.append(f)
+            continue
+        k = _coalesce_key(f)
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(f)
+    for k in order:
+        grp = groups[k]
+        rep = next((f for f in grp if f.status == "validated"), grp[0])
+        if len(grp) > 1:
+            samples = [f.target for f in grp[:4]]
+            rep.evidence = dict(rep.evidence or {})
+            rep.evidence["coalesced_count"] = len(grp)
+            rep.evidence["coalesced_samples"] = samples
+            rep.description = (
+                (rep.description or "")
+                + f" [Coalesced: this parameter behaved identically across {len(grp)} "
+                  f"URLs differing only in a query value (e.g. "
+                  f"{', '.join(samples[:3])}); reported once.]")
+        out.append(rep)
+    return out
 
 # --- reflected XSS ----------------------------------------------------------
 
@@ -72,7 +120,20 @@ def analyze_reflection(marker: str, body: str, content_type: str) -> tuple[str, 
         # this is positive evidence of correct output-encoding, NOT reflected XSS.
         # Suppress it (same principle as JSON suppression) rather than raise noise.
         return "none", "reflected but HTML-encoded (&lt;&gt;) — correctly escaped, not executable"
-    return "candidate", "marker value reflected; context not confirmed executable"
+    # A surviving RAW '<' immediately before the marker (but not the full '<marker>'
+    # tag — e.g. truncated, or inside an attribute) is a genuine partial-injection
+    # lead → candidate.
+    if is_html and f"<{marker}" in body:
+        return "candidate", "raw '<' before the marker survived — possible tag/attribute injection, unconfirmed"
+    # The marker VALUE is present but its tag delimiter '<' did not survive raw and
+    # is not an HTML entity either — the brackets were stripped or URL-/attribute-
+    # encoded (e.g. the value echoed into a canonical <link href> / og:url as
+    # %3Cmarker%3E). An inert <marker> probe whose '<' is gone cannot form a tag, so
+    # this is NOT proof of executable XSS. Suppress rather than emit a candidate —
+    # this was the dominant XSS false positive on WordPress ?p= pages.
+    return ("none",
+            "value reflected but the '<' delimiter is absent raw and not an entity — "
+            "an inert marker probe did not inject markup (not executable)")
 
 
 # --- error-based SQL injection ---------------------------------------------
@@ -229,6 +290,18 @@ def run_active_checks(points, scope, send: Callable, *, max_requests: int = 500,
                 res.inconclusive += 1
             else:
                 verdict, sig = detect_sql_error(base.body, rp.body)
+                # Balanced-quote control: a broken query errors on a single quote
+                # (1') but RECOVERS on a balanced pair (1''). If the same error
+                # signature persists with the balanced quote, it is NOT quote-
+                # dependent — it's static content or a generic error page echoing a
+                # DB string, not injection. Downgrade such a 'validated' to candidate.
+                if verdict == "validated" and res.requests_made + 1 <= max_requests:
+                    bal_url = with_query(p.url, p.param, "1" + SQL_PROBE + SQL_PROBE)
+                    rb = send("GET", bal_url)
+                    res.requests_made += 1
+                    if rb.ok and detect_sql_error(base.body, rb.body)[0] != "none":
+                        verdict = "candidate"
+                        sig += " (persists with a balanced quote — not quote-dependent, review)"
                 if verdict != "none":
                     sev, conf, status = _sev_for(verdict)
                     res.tested += 1

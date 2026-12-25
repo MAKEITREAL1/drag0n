@@ -37,7 +37,7 @@ from .exploit.broker import exploitation_mode
 from .exploit.confirmation import confirm_findings
 from .exploit.executor import HttpExecutor
 from .exploit.operator import LLMUnavailable, Operator
-from .findings import FindingStore
+from .findings import Finding, FindingStore
 from .orchestrator.supervisor import supervise
 from .report.report import build_report, write_report
 from .report.html import build_html, write_html
@@ -1360,9 +1360,42 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                       "Nothing was tested; this is a coverage gap, not a clean result.")
         sys.exit(1)
 
+    # Static-asset / CDN-infra params are not injectable application surface: a
+    # ?ver= cache-buster on a .css or Cloudflare's ?ray= on /cdn-cgi/ has no
+    # server-side query handling, so probing it only manufactures false positives
+    # (a time/reflection "signal" that is pure jitter — the exact cause of the
+    # bogus 'validated SQLi' on a CDN main.js). Exclude them from ALL active
+    # injection checks here (one place → every check benefits) and disclose the
+    # exclusion as a coverage finding — excluded, never counted as "clean".
+    from .dast.http import is_probably_static
+    _n_before = len(points)
+    static_points = [p for p in points if is_probably_static(p.url)]
+    points = [p for p in points if not is_probably_static(p.url)]
+    static_excluded = _n_before - len(points)
+    if static_excluded:
+        console.print(f"[dim]surface: {static_excluded} param(s) on static assets / CDN "
+                      f"infra excluded from injection checks (not injectable surface).[/]")
+
     res = run_active_checks(points, sc, send,
                             max_requests=max_requests, allow_state_changing=allow_sc)
     res.findings.extend(crawl_gap_findings)   # keep the crawl coverage gap visible
+    if static_excluded:
+        from urllib.parse import urlparse as _up
+        _hosts = sorted({_up(p.url).path for p in static_points})[:6]
+        res.findings.append(Finding(
+            title="DAST static-asset exclusion",
+            target="(surface filtering)", source_tool="dast",
+            evidence={"type": "coverage", "stage": "surface-filter",
+                      "static_excluded": static_excluded,
+                      "sample_paths": _hosts},
+            severity="informational", confidence=0.9, status="candidate",
+            description=(f"{static_excluded} discovered param(s) sit on static assets "
+                         f"(.js/.css/images/fonts) or CDN infrastructure (/cdn-cgi/) and were "
+                         f"EXCLUDED from active injection checks — these endpoints have no "
+                         f"server-side query handling, so a time/reflection signal on them is "
+                         f"network jitter, not a vulnerability. Excluded as not-injectable "
+                         f"surface, NOT tested clean."),
+        ))
     if oa_finding is not None:
         res.findings.append(oa_finding)
     # B2.3 — blind SQLi (boolean + time differential) for the silent cases.
@@ -1448,6 +1481,12 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
             res.capped = res.capped or idor_res.capped
             console.print("[dim]access-control: ran IDOR three-way check with a second identity[/]")
 
+    # Collapse near-identical candidates that differ only by a query value (one
+    # reflected ?p= param reported once per post id) so the summary and the stored
+    # findings show one finding per distinct (check, param, endpoint), not dozens.
+    from .dast.active import coalesce_findings
+    res.findings = coalesce_findings(res.findings)
+
     vulns = [f for f in res.findings if f.evidence.get("type", "").startswith("dast-")]
     validated = [f for f in vulns if f.status == "validated"]
     console.print(f"[bold]active checks:[/] [red]{len(validated)} validated[/], "
@@ -1470,7 +1509,9 @@ def _execute_dast(target, sc, auth, authed, auth2, allow_sc,
                       "ABSTENTIONS, not a clean result.")
     for f in sorted(vulns, key=lambda x: 0 if x.status == "validated" else 1):
         tag = "[red]VALIDATED[/]" if f.status == "validated" else "[yellow]candidate[/]"
-        console.print(f"  {tag} [{f.severity}] {f.title}")
+        cc = f.evidence.get("coalesced_count")
+        suffix = f" [dim](×{cc} URLs, same param)[/]" if cc else ""
+        console.print(f"  {tag} [{f.severity}] {f.title}{suffix}")
         console.print(f"    [dim]{f.target}[/]")
         if f.evidence.get("poc"):
             console.print(f"    [dim]poc: {f.evidence['poc']}[/]")

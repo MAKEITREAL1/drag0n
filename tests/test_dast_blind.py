@@ -1,5 +1,6 @@
 """Blind SQLi (B2.3) — pure differential verdicts + runner with injected sender."""
 
+import re as _re
 from urllib.parse import parse_qs, urlparse
 
 from drag0n_engine.adapters.katana import InjectionPoint
@@ -84,14 +85,23 @@ def _is_false_bool(v):
     return any(t in v for t in ("1=2", "17=18", "'1'='2", "'7'='8"))
 
 
+def _sleep_secs(v):
+    """Seconds requested by a SLEEP(n)/pg_sleep(n) payload, else None. Lets a fake
+    model a REAL conditional sleep whose delay scales with n — required now that
+    the validator corroborates with a dose-response (SLEEP(2d) must delay ~2×)."""
+    m = _re.search(r"(?:SLEEP|pg_sleep)\((\d+)\)", v)
+    return int(m.group(1)) if m else None
+
+
 def test_runner_boolean_validated_only_when_time_corroborates():
     """Boolean differential AND a corroborating time-based delay -> validated."""
     def fake(method, url, **kw):
         v = _q(url)
-        if "SLEEP(3)" in v or "pg_sleep(3)" in v:
-            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=3.2, url=url)
-        if "SLEEP(0)" in v or "pg_sleep(0)" in v:
-            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1, url=url)
+        d = _sleep_secs(v)
+        if d is not None:
+            # a real conditional sleep: the delay scales with the requested seconds
+            # (SLEEP(0)->~0.1, SLEEP(3)->~3.1, SLEEP(6)->~6.1) so dose-response holds
+            return Resp(status=200, body="WELCOME USER " + "x" * 900, elapsed=0.1 + d, url=url)
         if _is_false_bool(v):
             return Resp(status=200, body="no results", elapsed=0.1, url=url)
         # true-bool payloads and the plain baseline look identical (big welcome body)
@@ -163,11 +173,12 @@ def test_runner_nondeterministic_endpoint_is_inconclusive():
 def test_runner_time_based_validated_when_boolean_silent():
     def fake(method, url, **kw):
         v = _q(url)
-        # boolean produces no differential (everything identical)
-        if "SLEEP(3)" in v or "pg_sleep(3)" in v:
-            return Resp(status=200, body="ok", elapsed=3.2, url=url)   # delay fires
-        if "SLEEP(0)" in v or "pg_sleep(0)" in v:
-            return Resp(status=200, body="ok", elapsed=0.15, url=url)  # control fast
+        # boolean produces no differential (everything identical); a real sleep whose
+        # delay scales with the requested seconds drives both the verdict and the
+        # dose-response corroboration (SLEEP(0)->0.12, SLEEP(3)->3.12, SLEEP(6)->6.12)
+        d = _sleep_secs(v)
+        if d is not None:
+            return Resp(status=200, body="ok", elapsed=0.12 + d, url=url)
         return Resp(status=200, body="ok", elapsed=0.12, url=url)      # baseline + boolean
     res = blind.run_blind_sqli(_pt(), scope=None, send=fake, samples=2)
     hits = [f for f in res.findings if f.evidence.get("type") == "dast-sqli-blind"]
