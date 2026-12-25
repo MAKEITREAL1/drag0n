@@ -38,7 +38,7 @@ def _rollups(findings):
 
 
 def test_groups_and_replaces_originals():
-    findings = _tomcat_group(5) + [_httpx("portal.ust.edu.ye", "Apache Tomcat/9.0.91")]
+    findings = _tomcat_group(5) + [_httpx("portal.uni-a.example", "Apache Tomcat/9.0.91")]
     out = cve_rollup.rollup(findings)
     # the 5 version-cve candidates are gone, one rollup took their place
     assert not [f for f in out if (f.evidence or {}).get("type") == "version-cve"]
@@ -83,8 +83,8 @@ def test_separate_products_grouped_separately():
 
 def test_validated_cve_is_cross_referenced():
     validated = Finding(
-        title="CVE-2025-24813 confirmed on portal.ust.edu.ye — validated by targeted template",
-        target="https://portal.ust.edu.ye", source_tool="targeted-validation",
+        title="CVE-2025-24813 confirmed on portal.uni-a.example — validated by targeted template",
+        target="https://portal.uni-a.example", source_tool="targeted-validation",
         evidence={"type": "targeted-validation", "cve": "CVE-2025-24813",
                   "product": "tomcat", "version": "9.0.91",
                   "poc": "template matched", "evidence_ids": ["ev-1"]},
@@ -120,9 +120,9 @@ def test_report_renders_rollup_with_nested_list_en_and_ar():
     from drag0n_engine.report import report as report_mod
     from drag0n_engine.report import html as html_mod
     findings = cve_rollup.rollup(
-        _tomcat_group(5) + [_httpx("portal.ust.edu.ye", "Apache Tomcat/9.0.91")])
+        _tomcat_group(5) + [_httpx("portal.uni-a.example", "Apache Tomcat/9.0.91")])
     model = _model_from_findings("run-rollup", findings, engagement="t",
-                                 domains=["ust.edu.ye"], repo_paths=[], images=[],
+                                 domains=["uni-a.example"], repo_paths=[], images=[],
                                  artifacts_dir="")
     en = report_mod._render(model, "en")
     assert "Known CVEs for this version" in en

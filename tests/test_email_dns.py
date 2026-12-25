@@ -18,11 +18,11 @@ def _by_title(out, frag):
 
 
 def test_permissive_spf_plus_all_is_high():
-    out = email_dns.detect([_dns("alraziuni.edu.ye", "SPF Record - Detection",
-                                 'alraziuni.edu.ye IN TXT "v=spf1 +a +mx +ip4:1.2.3.4 +all"')])
+    out = email_dns.detect([_dns("uni-b.example", "SPF Record - Detection",
+                                 'uni-b.example IN TXT "v=spf1 +a +mx +ip4:1.2.3.4 +all"')])
     hits = _by_title(out, "SPF permits any sender")
     assert len(hits) == 1 and hits[0].severity == "high"
-    assert hits[0].evidence["domain"] == "alraziuni.edu.ye"
+    assert hits[0].evidence["domain"] == "uni-b.example"
 
 
 def test_bare_all_treated_as_permissive():
@@ -46,15 +46,15 @@ def test_neutral_qall_is_medium():
 
 def test_dmarc_p_none_is_low():
     out = email_dns.detect([
-        _dns("_dmarc.ust.edu.ye", "DNS DMARC - Detect", '"v=DMARC1; p=none; rua=mailto:x@ust.edu.ye"'),
+        _dns("_dmarc.uni-a.example", "DNS DMARC - Detect", '"v=DMARC1; p=none; rua=mailto:x@uni-a.example"'),
     ])
     hits = _by_title(out, "not enforced")
     assert len(hits) == 1 and hits[0].severity == "low"
-    assert hits[0].evidence["domain"] == "ust.edu.ye"   # _dmarc. folded in
+    assert hits[0].evidence["domain"] == "uni-a.example"   # _dmarc. folded in
 
 
 def test_dmarc_reject_is_fine():
-    out = email_dns.detect([_dns("_dmarc.ust.edu.ye", "DMARC", '"v=DMARC1; p=reject"')])
+    out = email_dns.detect([_dns("_dmarc.uni-a.example", "DMARC", '"v=DMARC1; p=reject"')])
     assert not _by_title(out, "not enforced") and not _by_title(out, "no policy")
 
 
@@ -66,11 +66,11 @@ def test_spf_present_no_dmarc_is_informational_note():
 
 def test_spf_and_dmarc_group_to_one_domain():
     out = email_dns.detect([
-        _dns("ust.edu.ye", "SPF Record - Detection", '"v=spf1 +all"'),
-        _dns("_dmarc.ust.edu.ye", "DNS DMARC - Detect", '"v=DMARC1; p=none"'),
+        _dns("uni-a.example", "SPF Record - Detection", '"v=spf1 +all"'),
+        _dns("_dmarc.uni-a.example", "DNS DMARC - Detect", '"v=DMARC1; p=none"'),
     ])
     domains = {f.evidence["domain"] for f in out}
-    assert domains == {"ust.edu.ye"}
+    assert domains == {"uni-a.example"}
     # no false "DMARC not observed" because a DMARC record WAS present
     assert not _by_title(out, "No DMARC record observed")
 
@@ -84,11 +84,11 @@ def test_does_not_rescan_own_output():
 def test_report_renders_posture_en_and_ar():
     from drag0n_engine.report.model import _model_from_findings
     from drag0n_engine.report import report as report_mod
-    findings = email_dns.detect([_dns("ust.edu.ye", "SPF", '"v=spf1 +all"')])
+    findings = email_dns.detect([_dns("uni-a.example", "SPF", '"v=spf1 +all"')])
     model = _model_from_findings("run-dns", findings, engagement="t",
-                                 domains=["ust.edu.ye"], repo_paths=[], images=[],
+                                 domains=["uni-a.example"], repo_paths=[], images=[],
                                  artifacts_dir="")
     en = report_mod._render(model, "en")
     assert "SPF permits any sender" in en
     ar = report_mod._render(model, "ar")
-    assert "ust.edu.ye" in ar
+    assert "uni-a.example" in ar

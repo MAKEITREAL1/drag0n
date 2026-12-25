@@ -59,16 +59,16 @@ def test_error_sqli_recovering_on_balanced_quote_still_validates():
 def test_cdn_and_static_assets_are_not_injectable():
     # the exact two endpoints that produced the false SQLi signals
     assert http.is_probably_static(
-        "https://alraziuni.edu.ye/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=abc")
+        "https://uni-b.example/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=abc")
     assert http.is_probably_static(
-        "https://ust.edu.ye/wp-content/plugins/cl_testimonial/css/hover-min.css?ver=1f80")
+        "https://uni-a.example/wp-content/plugins/cl_testimonial/css/hover-min.css?ver=1f80")
 
 
 def test_dynamic_endpoints_are_still_injectable():
-    assert not http.is_probably_static("https://ust.edu.ye/?p=6747")
-    assert not http.is_probably_static("https://ust.edu.ye/api/users?id=5")
+    assert not http.is_probably_static("https://uni-a.example/?p=6747")
+    assert not http.is_probably_static("https://uni-a.example/api/users?id=5")
     # judged by PATH, not query: a dynamic endpoint with a .css-looking value stays in
-    assert not http.is_probably_static("https://ust.edu.ye/download?file=a.css")
+    assert not http.is_probably_static("https://uni-a.example/download?file=a.css")
 
 
 # --- 2. variance-aware time-based blind SQLi -------------------------------
@@ -112,7 +112,7 @@ _MH = "abcd1234.drag0n-openredirect-check.invalid"
 
 def test_redirect_marker_only_co_present_is_not_candidate():
     # marker echoed into a canonical link while the page merely also has inline JS
-    body = (f'<link rel="canonical" href="https://ust.edu.ye/?p=https://{_MH}/x">'
+    body = (f'<link rel="canonical" href="https://uni-a.example/?p=https://{_MH}/x">'
             f'<script>var u = window.location.href;</script>')
     assert redirect.analyze_redirect(_MH, _R(body=body))[0] == "none"
 
@@ -132,7 +132,7 @@ def test_redirect_3xx_location_to_marker_is_validated():
 def test_xss_value_without_surviving_bracket_is_suppressed():
     m = "dr4g0ndead"
     # value echoed into a canonical href URL-encoded (%3C/%3E) — '<' did not survive
-    body = f'<link rel="canonical" href="https://ust.edu.ye/?p=%3C{m}%3E">'
+    body = f'<link rel="canonical" href="https://uni-a.example/?p=%3C{m}%3E">'
     assert active.analyze_reflection(m, body, "text/html")[0] == "none"
 
 
@@ -157,7 +157,7 @@ def test_xss_html_encoded_is_suppressed():
 def _xss_candidate(pid):
     return Finding(
         title="Reflected XSS (candidate) in 'p'",
-        target=f"https://ust.edu.ye/?p={pid}", source_tool="dast",
+        target=f"https://uni-a.example/?p={pid}", source_tool="dast",
         evidence={"type": "dast-xss", "param": "p"},
         cwe="CWE-79", severity="medium", confidence=0.5, status="candidate")
 
@@ -206,7 +206,7 @@ def test_coalesce_leaves_coverage_and_distinct_params_untouched():
                   severity="informational", confidence=0.9, status="candidate")
     a = _xss_candidate(1)
     b = Finding(title="Reflected XSS (candidate) in 'q'",
-                target="https://ust.edu.ye/search?q=1", source_tool="dast",
+                target="https://uni-a.example/search?q=1", source_tool="dast",
                 evidence={"type": "dast-xss", "param": "q"},
                 cwe="CWE-79", severity="medium", confidence=0.5, status="candidate")
     out = active.coalesce_findings([cov, a, b])

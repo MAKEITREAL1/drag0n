@@ -1,0 +1,6 @@
+engagement: drag0n self-assessment (pre-release license + secret check)
+authorized: true
+authorized_by: Galal (MAKEITREAL1)      # you — you own drag0n
+targets:
+  repo_paths:
+    - .

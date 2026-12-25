@@ -52,7 +52,10 @@ def test_real_run_finds_history_secret_redacted(scope, tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    # NOT the canonical AWS doc key (AKIAIOSFODNN7EXAMPLE) — gitleaks allowlists that
+    # by default as a known example, so it would never be "found". Use a realistic,
+    # non-allowlisted AWS-shaped key so the end-to-end history scan actually fires.
+    secret = "AKIA4HZ7QP2R9VKX3TBW"
     (repo / "config.py").write_text(f"AWS_KEY = '{secret}'\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "add"], cwd=repo, check=True)

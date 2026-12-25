@@ -36,12 +36,12 @@ def test_classify_ip_cloudflare_vs_origin():
 
 
 def test_exposed_origin_from_spf_and_direct_subdomain():
-    # alraziuni shape: www behind Cloudflare, mail direct, SPF leaks the origin.
+    # uni-b shape: www behind Cloudflare, mail direct, SPF leaks the origin.
     findings = [
-        _httpx_cf("www.alraziuni.edu.ye"),
-        _sub("www.alraziuni.edu.ye", ["104.21.74.205", "172.67.162.220"]),
-        _sub("mail.alraziuni.edu.ye", ["95.217.88.190"]),
-        _spf("alraziuni.edu.ye",
+        _httpx_cf("www.uni-b.example"),
+        _sub("www.uni-b.example", ["104.21.74.205", "172.67.162.220"]),
+        _sub("mail.uni-b.example", ["95.217.88.190"]),
+        _spf("uni-b.example",
              "v=spf1 +a +mx +ip4:95.217.88.190 +ip4:95.217.88.177 ~all"),
     ]
     out = oe.detect(findings)
@@ -52,8 +52,8 @@ def test_exposed_origin_from_spf_and_direct_subdomain():
     assert "95.217.88.190" in ips and "95.217.88.177" in ips
     assert exposed[0].severity == "medium"
     # www is CDN-fronted; mail (direct origin) is not labelled as fronted
-    assert "www.alraziuni.edu.ye" in cdn[0].evidence["hosts"]
-    assert "mail.alraziuni.edu.ye" not in cdn[0].evidence["hosts"]
+    assert "www.uni-b.example" in cdn[0].evidence["hosts"]
+    assert "mail.uni-b.example" not in cdn[0].evidence["hosts"]
 
 
 def test_hidden_origin_reports_protected_not_a_failure():
@@ -78,12 +78,12 @@ def test_report_renders_origin_exposure_en_and_ar():
     from drag0n_engine.report.model import _model_from_findings
     from drag0n_engine.report import report as report_mod
     findings = oe.detect([
-        _httpx_cf("www.alraziuni.edu.ye"),
-        _sub("www.alraziuni.edu.ye", ["104.21.74.205"]),
-        _spf("alraziuni.edu.ye", "v=spf1 +ip4:95.217.88.190 ~all"),
+        _httpx_cf("www.uni-b.example"),
+        _sub("www.uni-b.example", ["104.21.74.205"]),
+        _spf("uni-b.example", "v=spf1 +ip4:95.217.88.190 ~all"),
     ])
     model = _model_from_findings("run-oe", findings, engagement="test",
-                                 domains=["alraziuni.edu.ye"], repo_paths=[], images=[],
+                                 domains=["uni-b.example"], repo_paths=[], images=[],
                                  artifacts_dir="")
     en = report_mod._render(model, "en")
     assert "Exposed origin behind CDN" in en and "95.217.88.190" in en

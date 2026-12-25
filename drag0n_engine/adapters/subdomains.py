@@ -2,8 +2,8 @@
 
 Expands a web target's apex domain into the in-scope hosts that actually
 exist, so RECON probes the box that carries the vulnerability (e.g.
-``portal.ust.edu.ye``) and not only the apex (``ust.edu.ye``). This is the
-other half of the ust.edu.ye lesson: the apex was mail/DNS, and the Tomcat
+``portal.uni-a.example``) and not only the apex (``uni-a.example``). This is the
+other half of the uni-a.example lesson: the apex was mail/DNS, and the Tomcat
 lived on a subdomain the scan never visited.
 
 Honest and conservative by construction:

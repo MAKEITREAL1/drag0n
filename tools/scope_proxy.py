@@ -150,7 +150,20 @@ class Scope:
         self.in_scope = self.data.get("in_scope", [])
         self.out_of_scope = self.data.get("out_of_scope", [])
         self.rate_limit = self._parse_rate(self.data.get("rate_limit") or rate_limit)
-        self.governor = Governor(self.rate_limit[0], self.rate_limit[1])
+        # in_flight is a CONCURRENCY cap, NOT a load cap — the per-second rate
+        # above already paces load. A hard-coded cap of 2 strangled the scanner:
+        # authorized in-scope probes queued behind 2 slots, timed out, and were
+        # counted as false 'inconclusive'. Size it to the rate (a request in
+        # flight can outlast 1s, so concurrency should exceed req/s), floor 8,
+        # overridable via scope 'max_in_flight'.
+        try:
+            _inflight = int(self.data.get("max_in_flight") or 0)
+        except Exception:
+            _inflight = 0
+        if _inflight < 1:
+            _inflight = max(self.rate_limit[0] * 2, 8)
+        self.governor = Governor(self.rate_limit[0], self.rate_limit[1], in_flight=_inflight)
+        self.last_governor = {}
         self.lock = threading.Lock()
         self.seq = 0
 
@@ -200,7 +213,10 @@ class Scope:
             ok, reason, wait = self.governor.check(host, method)
         with self.lock:
             self.last_governor = {"decision": reason, "host": host, "wait": round(wait, 3)}
-        return ok
+        # Return the governor's actual decision alongside ok so the caller logs
+        # the true reason (in_flight / rate_limit / backoff) instead of a
+        # hard-coded 'rate_limit' that masked which limit actually fired.
+        return ok, reason
 
     @staticmethod
     def _host(pattern):
@@ -303,11 +319,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
             eid = self.scope.log("CONNECT", hostport, host, "deny", reason, 403)
             self._deny(403, json.dumps({"error": "out of scope", "reason": reason, "evidence_id": eid}))
             return
-        if not self.scope.rate_ok(host, "CONNECT"):
-            eid = self.scope.log("CONNECT", hostport, host, "deny", "rate_limit", 429)
-            self._deny(429, json.dumps({"error": "rate limit", "evidence_id": eid}))
+        ok_rate, why = self.scope.rate_ok(host, "CONNECT")
+        if not ok_rate:
+            eid = self.scope.log("CONNECT", hostport, host, "deny", why, 429)
+            self._deny(429, json.dumps({"error": "rate limit", "reason": why, "evidence_id": eid}))
             return
         self.scope.log("CONNECT", hostport, host, "allow", reason, 200)
+        # rate_ok just incremented in_flight; release it EXACTLY once on every
+        # path. Previously release ran only after _tunnel returned normally, so a
+        # tunnel that raised (e.g. 'Connection reset by peer', common on real
+        # external HTTPS) skipped it and leaked a slot. Two leaks pinned in_flight
+        # at the cap permanently and every later CONNECT abstained as a false
+        # 'inconclusive'. finally guarantees the release.
         try:
             hp = hostport.split(":")
             port = int(hp[1]) if len(hp) > 1 else 443
@@ -321,13 +344,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # (Plain-HTTP do_GET and the direct sender never hit this path.)
             self.wfile.flush()
             self._tunnel(upstream)
-            self.scope.governor.release(host)
         except Exception as e:
             self.scope.log("CONNECT", hostport, host, "error", str(e)[:120], 502)
             try:
                 self._deny(502, json.dumps({"error": "upstream connect failed"}))
             except Exception:
                 pass
+        finally:
+            self.scope.governor.release(host)
 
     def _tunnel(self, upstream):
         self.connection.setblocking(False)
@@ -378,9 +402,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._deny(403, json.dumps({"error": "out of scope", "reason": reason, "evidence_id": eid}))
             return
 
-        if not self.scope.rate_ok(host_only, method):
-            eid = self.scope.log(method, raw_url, host_only, "deny", "rate_limit", 429, self.headers)
-            self._deny(429, json.dumps({"error": "rate limit", "evidence_id": eid}))
+        ok_rate, why = self.scope.rate_ok(host_only, method)
+        if not ok_rate:
+            eid = self.scope.log(method, raw_url, host_only, "deny", why, 429, self.headers)
+            self._deny(429, json.dumps({"error": "rate limit", "reason": why, "evidence_id": eid}))
             return
         self.scope.log(method, raw_url, host_only, "allow", reason + "|governor", None, self.headers)
 
@@ -389,14 +414,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if method == "GET":
             cached = self.scope.governor.cache_get(cache_key)
             if cached:
-                status, hcopy, data = cached
-                self.send_response(status)
-                for k, v in hcopy:
-                    self.send_header(k, v)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                self.scope.governor.release(host_only)
+                # finally so a broken client pipe during the write can't skip
+                # the release and leak an in_flight slot (same class of bug as
+                # the CONNECT path).
+                try:
+                    status, hcopy, data = cached
+                    self.send_response(status)
+                    for k, v in hcopy:
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                finally:
+                    self.scope.governor.release(host_only)
                 return
 
         length = int(self.headers.get("Content-Length", 0) or 0)

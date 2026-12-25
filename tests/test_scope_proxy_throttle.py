@@ -25,18 +25,27 @@ def test_throttles_instead_of_rejecting(tmp_path):
     # ALLOWED (paced), never rejected — the old code returned False for the overflow.
     results = []
     for _ in range(15):
-        ok = scope.rate_ok("h", "GET")
+        ok, _why = scope.rate_ok("h", "GET")
         results.append(ok)
         scope.governor.release("h")
     assert all(results), results
 
 
+def test_rate_ok_returns_true_reason(tmp_path):
+    # rate_ok reports the governor's actual decision so the proxy logs the real
+    # reason instead of a hard-coded 'rate_limit'.
+    scope = _scope(tmp_path, "5/second")
+    ok, why = scope.rate_ok("h", "GET")
+    assert ok is True and why == "allowed"
+
+
 def test_gives_up_after_max_wait_when_stuck(tmp_path):
     scope = _scope(tmp_path, "1/second")
-    # exhaust the in-flight slots WITHOUT releasing -> further requests can't proceed
-    assert scope.rate_ok("h", "GET", max_wait=0.3)
-    assert scope.rate_ok("h", "GET", max_wait=0.3)
+    # saturate throughput (burst=2 for rate 1/s) WITHOUT releasing; a further
+    # request can't proceed within its deadline and must abstain, not hang.
+    assert scope.rate_ok("h", "GET", max_wait=0.3)[0]
+    assert scope.rate_ok("h", "GET", max_wait=0.3)[0]
     t0 = time.time()
-    stuck = scope.rate_ok("h", "GET", max_wait=0.3)   # no slot will ever free here
-    assert stuck is False                              # abstains, doesn't hang
+    stuck, _why = scope.rate_ok("h", "GET", max_wait=0.3)  # no capacity frees here
+    assert stuck is False                                   # abstains, doesn't hang
     assert time.time() - t0 < 3.0

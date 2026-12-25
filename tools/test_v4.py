@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic acceptance tests for plan v4/v4.1 (criteria 15-29)."""
 import json
-import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -54,7 +54,8 @@ cov = dg.coverage()
 check("19 coverage computes", set(["total_endpoints", "tested_endpoints", "ratio"]) <= set(cov), str(cov)[:90])
 
 # 20 detectability tool exists and runs
-r = os.system(f"python3 {HERE/'detectability_check.py'} {W/'runs/chain-test'} >/dev/null 2>&1")
+r = subprocess.run([sys.executable, str(HERE / "detectability_check.py"), str(W / "runs/chain-test")],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 check("20 detectability check runs", r == 0)
 
 # 21 course scripts adapter (ledger dict sections)
@@ -69,7 +70,10 @@ check("22 mutations via runner subprocess", "subprocess.run([sys.executable, str
 check("23 typed owner proof required", "owner_proof is required" in mc and "if not body.owner_proof.strip()" in mc)
 
 # 24 autopilot refused on production
-r = os.system(f"python3 {HERE/'hackbots_runner.py'} init bad-auto-2 --target yctp.net --in-scope yctp.net --environment production --autopilot >/dev/null 2>&1")
+r = subprocess.run([sys.executable, str(HERE / "hackbots_runner.py"), "init", "bad-auto-2",
+                    "--target", "yctp.net", "--in-scope", "yctp.net",
+                    "--environment", "production", "--autopilot"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 check("24 autopilot refused on production", r != 0)
 
 # 25 GATE3 never auto-approved

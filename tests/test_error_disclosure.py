@@ -4,12 +4,12 @@ from __future__ import annotations
 from drag0n_engine import error_disclosure as ed
 from drag0n_engine.findings import Finding
 
-# A trimmed slice of the real test.alraziuni.edu.ye Twig/Yii trace.
+# A trimmed slice of the real test.uni-b.example Twig/Yii trace.
 TWIG_BODY = (
     "Twig Runtime Error – Twig\\Error\\RuntimeError\n"
     'Key "icon" ... does not exist in "_partials/entry/cbCards.twig" at line 31.\n'
-    "1. in /home/alraziuniedu/nextjscms/templates/_partials/entry/cbCards.twig at line 31\n"
-    "48. in /home/alraziuniedu/test.alraziuni.edu.ye/index.php at line 12\n"
+    "1. in /home/webuser/nextjscms/templates/_partials/entry/cbCards.twig at line 31\n"
+    "48. in /home/webuser/test.uni-b.example/index.php at line 12\n"
     "Yii Framework/2.0.55\n"
 )
 
@@ -32,7 +32,7 @@ def _nuclei_body(host, body):
 def test_classify_extracts_framework_version_and_paths():
     info = ed.classify(TWIG_BODY)
     assert info and info["product"] == "yii" and info["version"] == "2.0.55"
-    assert any("/home/alraziuniedu/" in p for p in info["paths"])
+    assert any("/home/webuser/" in p for p in info["paths"])
 
 
 def test_normal_error_pages_are_not_flagged():
@@ -45,12 +45,12 @@ def test_normal_error_pages_are_not_flagged():
 def test_detect_from_title_only_fires_without_body():
     # httpx only captures the title; with no body fetch, detection still triggers
     # (lower confidence) rather than missing the disclosure.
-    f = _httpx("test.alraziuni.edu.ye", 500, "Twig Runtime Error – Twig\\Error\\RuntimeError")
+    f = _httpx("test.uni-b.example", 500, "Twig Runtime Error – Twig\\Error\\RuntimeError")
     out = ed.detect([f], enrich=False)
     assert len(out) == 1
     d = out[0]
     assert d.source_tool == "error-disclosure" and d.severity == "medium"
-    assert d.evidence["host"] == "test.alraziuni.edu.ye"
+    assert d.evidence["host"] == "test.uni-b.example"
     assert d.confidence == 0.6                 # title-only
     assert "product" not in d.evidence         # no version from a bare title
 
@@ -58,7 +58,7 @@ def test_detect_from_title_only_fires_without_body():
 def test_title_only_enriched_by_proxied_body_fetch():
     # httpx gave only the title, but the bounded body fetch pulls the full trace,
     # so the version is extracted and fed to correlation.
-    f = _httpx("test.alraziuni.edu.ye", 500, "Twig Runtime Error – Twig\\Error\\RuntimeError")
+    f = _httpx("test.uni-b.example", 500, "Twig Runtime Error – Twig\\Error\\RuntimeError")
     out = ed.detect([f], fetch=lambda url: TWIG_BODY)
     assert len(out) == 1
     d = out[0]
@@ -70,7 +70,7 @@ def test_title_only_enriched_by_proxied_body_fetch():
 def test_detect_body_confirmed_feeds_correlation():
     # a body hit wins over a title-only hit for the same host, and carries
     # product/version so version->CVE correlation picks it up.
-    host = "test.alraziuni.edu.ye"
+    host = "test.uni-b.example"
     out = ed.detect([
         _httpx(host, 500, "Twig Runtime Error – Twig\\Error\\RuntimeError"),
         _nuclei_body(host, TWIG_BODY),
@@ -85,10 +85,10 @@ def test_detect_body_confirmed_feeds_correlation():
 def test_report_renders_error_disclosure_en_and_ar():
     from drag0n_engine.report.model import _model_from_findings
     from drag0n_engine.report import report as report_mod
-    findings = ed.detect([_nuclei_body("test.alraziuni.edu.ye", TWIG_BODY)])
+    findings = ed.detect([_nuclei_body("test.uni-b.example", TWIG_BODY)])
     model = _model_from_findings(
         "run-ed", findings, engagement="test",
-        domains=["alraziuni.edu.ye"], repo_paths=[], images=[], artifacts_dir="")
+        domains=["uni-b.example"], repo_paths=[], images=[], artifacts_dir="")
     en = report_mod._render(model, "en")
     assert "Verbose error / debug page disclosure" in en and "debug" in en.lower()
     ar = report_mod._render(model, "ar")

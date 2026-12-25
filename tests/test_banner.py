@@ -7,7 +7,7 @@ from drag0n_engine.adapters import banner, cve_match, fingerprint
 from drag0n_engine.scope import Scope, ScopeError
 
 
-def _scope(tmp_path, domains='["ust.edu.ye"]'):
+def _scope(tmp_path, domains='["uni-a.example"]'):
     p = tmp_path / "scope.yaml"
     p.write_text(textwrap.dedent(f"""\
         version: 1
@@ -38,7 +38,7 @@ def test_banner_reads_version_from_error_page_body(tmp_path):
         fetched["url"] = base_url + path
         return 404, None, _TOMCAT_404
 
-    out = banner.run("https://portal.ust.edu.ye", sc, fetch=fake_fetch)
+    out = banner.run("https://portal.uni-a.example", sc, fetch=fake_fetch)
     assert len(out) == 1
     f = out[0]
     assert f.source_tool == "banner" and f.status == "candidate"
@@ -46,26 +46,26 @@ def test_banner_reads_version_from_error_page_body(tmp_path):
     assert f.evidence["type"] == "version-banner"
     assert f.evidence["product"] == "tomcat" and f.evidence["version"] == "9.0.91"
     # it probed a path under the target host
-    assert fetched["url"].startswith("https://portal.ust.edu.ye/")
+    assert fetched["url"].startswith("https://portal.uni-a.example/")
 
 
 def test_banner_reads_version_from_server_header(tmp_path):
     sc = _scope(tmp_path)
-    out = banner.run("https://x.ust.edu.ye", sc,
+    out = banner.run("https://x.uni-a.example", sc,
                      fetch=lambda *a, **k: (404, "Apache Tomcat/9.0.91", "nope"))
     assert any(f.evidence["version"] == "9.0.91" for f in out)
 
 
 def test_banner_no_version_yields_nothing(tmp_path):
     sc = _scope(tmp_path)
-    out = banner.run("https://x.ust.edu.ye", sc,
+    out = banner.run("https://x.uni-a.example", sc,
                      fetch=lambda *a, **k: (404, "nginx", "<h1>Not Found</h1>"))
     assert out == []
 
 
 def test_banner_unreachable_host_is_safe(tmp_path):
     sc = _scope(tmp_path)
-    out = banner.run("https://x.ust.edu.ye", sc,
+    out = banner.run("https://x.uni-a.example", sc,
                      fetch=lambda *a, **k: (None, None, None))
     assert out == []
 
@@ -84,7 +84,7 @@ def test_banner_finding_feeds_correlation(tmp_path, monkeypatch):
     # the scan's auto-correlation (via fingerprint.extract_from_evidence) so the
     # error-page version turns into candidate CVEs end to end.
     sc = _scope(tmp_path)
-    out = banner.run("https://portal.ust.edu.ye", sc,
+    out = banner.run("https://portal.uni-a.example", sc,
                      fetch=lambda *a, **k: (404, None, _TOMCAT_404))
     fps = fingerprint.extract_from_evidence(out[0].evidence)
     assert any(f.product == "tomcat" and f.version == "9.0.91" for f in fps)

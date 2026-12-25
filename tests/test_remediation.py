@@ -90,11 +90,11 @@ def test_report_renders_plan_at_top_en_and_ar():
     from drag0n_engine.report import report as report_mod
     from drag0n_engine.report import html as html_mod
     findings = [
-        _rollup("tomcat", "9.0.91", 79, "portal.ust.edu.ye", kev=True),
-        _nuclei("Weak Cipher Suites", "alraziuni.edu.ye", "low", "Disable weak ciphers."),
+        _rollup("tomcat", "9.0.91", 79, "portal.uni-a.example", kev=True),
+        _nuclei("Weak Cipher Suites", "uni-b.example", "low", "Disable weak ciphers."),
     ]
     model = _model_from_findings("run-rem", findings, engagement="t",
-                                 domains=["ust.edu.ye"], repo_paths=[], images=[],
+                                 domains=["uni-a.example"], repo_paths=[], images=[],
                                  artifacts_dir="")
     assert model.remediation_plan and model.remediation_plan[0].count == 79
     en = report_mod._render(model, "en")

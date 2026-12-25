@@ -11,7 +11,7 @@ from drag0n_engine import autoproxy
 from drag0n_engine.scope import Scope
 
 
-def _scope(tmp_path, domains='["ust.edu.ye"]', allow_sub=True, rate=5):
+def _scope(tmp_path, domains='["uni-a.example"]', allow_sub=True, rate=5):
     p = tmp_path / "scope.yaml"
     p.write_text(textwrap.dedent(f"""\
         version: 1
@@ -29,8 +29,8 @@ def _scope(tmp_path, domains='["ust.edu.ye"]', allow_sub=True, rate=5):
 
 def test_runner_scope_emits_wildcard_when_subdomains_allowed(tmp_path):
     rs = autoproxy.runner_scope(_scope(tmp_path, allow_sub=True))
-    assert "ust.edu.ye" in rs["in_scope"]
-    assert "*.ust.edu.ye" in rs["in_scope"]        # proxy needs the explicit wildcard
+    assert "uni-a.example" in rs["in_scope"]
+    assert "*.uni-a.example" in rs["in_scope"]        # proxy needs the explicit wildcard
     assert "127.0.0.1/32" in rs["in_scope"]
     assert rs["rate_limit"] == "5 second"
     assert rs["approved"] is True and rs["approved_by"] == "Jalal"
@@ -38,8 +38,8 @@ def test_runner_scope_emits_wildcard_when_subdomains_allowed(tmp_path):
 
 def test_runner_scope_no_wildcard_when_subdomains_disallowed(tmp_path):
     rs = autoproxy.runner_scope(_scope(tmp_path, allow_sub=False))
-    assert "ust.edu.ye" in rs["in_scope"]
-    assert "*.ust.edu.ye" not in rs["in_scope"]
+    assert "uni-a.example" in rs["in_scope"]
+    assert "*.uni-a.example" not in rs["in_scope"]
 
 
 def test_scope_proxy_process_raises_when_script_missing(tmp_path, monkeypatch):

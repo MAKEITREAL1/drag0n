@@ -32,16 +32,16 @@ def test_does_not_flag_normal_responses():
 
 def test_detect_blocks_maps_hosts_and_ignores_non_httpx():
     findings = [
-        _httpx("ust.edu.ye", 503, "Your access to this site has been limited by the site owner"),
-        _httpx("ftp.ust.edu.ye", 200, "Live host"),      # fine, not blocked
-        Finding(title="Open port 443/tcp on ust.edu.ye", target="ust.edu.ye",
-                source_tool="portscan", evidence={"host": "ust.edu.ye", "port": 443},
+        _httpx("uni-a.example", 503, "Your access to this site has been limited by the site owner"),
+        _httpx("ftp.uni-a.example", 200, "Live host"),      # fine, not blocked
+        Finding(title="Open port 443/tcp on uni-a.example", target="uni-a.example",
+                source_tool="portscan", evidence={"host": "uni-a.example", "port": 443},
                 severity="informational", confidence=0.9, status="candidate",
                 description="port"),                      # non-httpx: ignored
     ]
     blocked = block_detect.detect_blocks(findings)
-    assert list(blocked) == ["ust.edu.ye"]
-    assert "Wordfence" in blocked["ust.edu.ye"]
+    assert list(blocked) == ["uni-a.example"]
+    assert "Wordfence" in blocked["uni-a.example"]
 
 
 def test_detect_blocks_falls_back_to_finding_title():
@@ -51,20 +51,20 @@ def test_detect_blocks_falls_back_to_finding_title():
     # clean. detect_blocks must catch it from the finding title too.
     f = Finding(
         title="Your access to this site has been limited by the site owner",
-        target="https://ust.edu.ye", source_tool="httpx",
-        evidence={"host": "ust.edu.ye", "status_code": 503},  # no 'title' key
+        target="https://uni-a.example", source_tool="httpx",
+        evidence={"host": "uni-a.example", "status_code": 503},  # no 'title' key
         severity="informational", confidence=0.8, status="candidate",
         description="httpx probe",
     )
     blocked = block_detect.detect_blocks([f])
-    assert list(blocked) == ["ust.edu.ye"]
-    assert "Wordfence" in blocked["ust.edu.ye"]
+    assert list(blocked) == ["uni-a.example"]
+    assert "Wordfence" in blocked["uni-a.example"]
 
 
 def test_normal_live_host_title_is_not_flagged():
     # The generic "Live host: ..." display title must never be read as a block.
-    f = Finding(title="Live host: https://ftp.ust.edu.ye", target="https://ftp.ust.edu.ye",
-                source_tool="httpx", evidence={"host": "ftp.ust.edu.ye", "status_code": 200},
+    f = Finding(title="Live host: https://ftp.uni-a.example", target="https://ftp.uni-a.example",
+                source_tool="httpx", evidence={"host": "ftp.uni-a.example", "status_code": 200},
                 severity="informational", confidence=0.8, status="candidate",
                 description="httpx probe")
     assert block_detect.detect_blocks([f]) == {}
@@ -75,11 +75,11 @@ def test_httpx_adapter_puts_title_in_evidence():
     # directly (not only via the finding-title fallback).
     from drag0n_engine.adapters import httpx as httpx_adapter
     obj = {
-        "url": "https://ust.edu.ye", "status_code": 503, "host": "ust.edu.ye",
+        "url": "https://uni-a.example", "status_code": 503, "host": "uni-a.example",
         "title": "Your access to this site has been limited by the site owner",
         "webserver": "nginx",
     }
-    f = httpx_adapter._to_finding(obj, "https://ust.edu.ye")
+    f = httpx_adapter._to_finding(obj, "https://uni-a.example")
     assert f.evidence.get("title") == "Your access to this site has been limited by the site owner"
     assert "Wordfence" in (block_detect.classify(f.evidence) or "")
 
@@ -90,15 +90,15 @@ def test_coverage_says_reduced_not_complete_when_blocked():
     from drag0n_engine.report.model import _model_from_findings
     from drag0n_engine.report import report as report_mod
     f = Finding(title="Your access to this site has been limited by the site owner",
-                target="https://ust.edu.ye", source_tool="httpx",
-                evidence={"host": "ust.edu.ye", "status_code": 503,
+                target="https://uni-a.example", source_tool="httpx",
+                evidence={"host": "uni-a.example", "status_code": 503,
                           "title": "Your access to this site has been limited by the site owner"},
                 severity="informational", confidence=0.8, status="candidate",
                 description="httpx probe")
-    model = _model_from_findings("run-cov", [f], engagement="t", domains=["ust.edu.ye"],
+    model = _model_from_findings("run-cov", [f], engagement="t", domains=["uni-a.example"],
                                  repo_paths=[], images=[], artifacts_dir="",
                                  scan_status={"ran": ["httpx"], "errors": [],
-                                              "blocked_hosts": {"ust.edu.ye": "Wordfence (HTTP 503)"}})
+                                              "blocked_hosts": {"uni-a.example": "Wordfence (HTTP 503)"}})
     en = report_mod._render(model, "en")
     assert "coverage was reduced on some hosts" in en
     assert "All planned scanners for this run completed." not in en
@@ -109,16 +109,16 @@ def test_report_discloses_interference_en_and_ar():
     from drag0n_engine.report import report as report_mod
     model = _model_from_findings(
         "run-x",
-        [_httpx("ust.edu.ye", 503,
+        [_httpx("uni-a.example", 503,
                 "Your access to this site has been limited by the site owner")],
-        engagement="test", domains=["ust.edu.ye"], repo_paths=[], images=[],
+        engagement="test", domains=["uni-a.example"], repo_paths=[], images=[],
         artifacts_dir="",
         scan_status={"kind": "web", "ran": ["httpx"], "errors": [],
                      "blocked_hosts": {
-                         "ust.edu.ye": "Wordfence rate-limit/block page (HTTP 503)"}},
+                         "uni-a.example": "Wordfence rate-limit/block page (HTTP 503)"}},
     )
     en = report_mod._render(model, "en")
-    assert "Access interference" in en and "ust.edu.ye" in en and "allowlist" in en
+    assert "Access interference" in en and "uni-a.example" in en and "allowlist" in en
     ar = report_mod._render(model, "ar")
     assert "تداخل في الوصول" in ar
 
@@ -131,8 +131,8 @@ def test_correlation_timeout_disclosed_not_read_as_complete():
     from drag0n_engine.report import report as report_mod
     from drag0n_engine.report import html as html_mod
     model = _model_from_findings(
-        "run-corr", [_httpx("portal.ust.edu.ye", 200, "OK")],
-        engagement="t", domains=["ust.edu.ye"], repo_paths=[], images=[],
+        "run-corr", [_httpx("portal.uni-a.example", 200, "OK")],
+        engagement="t", domains=["uni-a.example"], repo_paths=[], images=[],
         artifacts_dir="",
         scan_status={"ran": ["httpx", "banner", "nuclei"], "errors": [],
                      "correlation_errors": [

@@ -1,0 +1,22 @@
+# Paths drag0n's own semgrep baseline should not flag when drag0n scans itself.
+# These are dev/test harnesses and deliberately-crafted fixtures, not shipped
+# engine code. Keeping them out of self-scan avoids false positives on the tool
+# scanning its own repo.
+
+# Developer / acceptance harnesses (not part of the engine)
+tools/
+
+# Test fixtures contain intentionally vulnerable / malformed inputs
+tests/fixtures/
+
+# The self-test range is a DELIBERATELY vulnerable local target
+selftest/
+
+# Vendored third-party assets
+web/vendor/
+drag0n_engine/adapters/rules/
+
+# Build / cache
+.venv/
+__pycache__/
+.pytest_cache/

@@ -1,7 +1,7 @@
 """Identifiable scan traffic — the honest way through an authorized WAF.
 
 When an authorized client's own WAF/rate-limiter blocks the scan (e.g. Wordfence
-on ust.edu.ye), drag0n does NOT evade it. The professional, in-scope answer is
+on uni-a.example), drag0n does NOT evade it. The professional, in-scope answer is
 to make drag0n's traffic *more* identifiable, not less, so the client can
 allowlist it: a stable User-Agent and/or an engagement header the client adds to
 their WAF allow rule (or filters their logs by).

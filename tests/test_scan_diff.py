@@ -52,8 +52,8 @@ def test_key_is_stable_across_random_ids():
 
 
 def test_rollup_key_is_version_agnostic():
-    a = _rollup("tomcat", "9.0.91", 79, "portal.ust.edu.ye")
-    b = _rollup("tomcat", "9.0.95", 12, "portal.ust.edu.ye")
+    a = _rollup("tomcat", "9.0.91", 79, "portal.uni-a.example")
+    b = _rollup("tomcat", "9.0.95", 12, "portal.uni-a.example")
     assert scan_diff.key_of(a) == scan_diff.key_of(b)   # same product+host
 
 
@@ -69,8 +69,8 @@ def test_new_resolved_unchanged():
 
 
 def test_candidate_to_validated_is_change_and_highlight():
-    a = [_cve_candidate("CVE-2025-24813", "portal.ust.edu.ye")]
-    b = [_validated("CVE-2025-24813", "portal.ust.edu.ye")]
+    a = [_cve_candidate("CVE-2025-24813", "portal.uni-a.example")]
+    b = [_validated("CVE-2025-24813", "portal.uni-a.example")]
     res = scan_diff.diff(a, b)
     # The version-CVE set collapses to a product unit; with no version-CVE in B it
     # resolves, and the validated finding (a separate type) appears as new.
@@ -108,8 +108,8 @@ def test_status_change_on_matched_key_is_confirmed_highlight():
 
 
 def test_version_upgrade_is_change_with_count_drop_highlight():
-    a = [_rollup("tomcat", "9.0.91", 79, "portal.ust.edu.ye", kev_cves=["CVE-2025-24813"])]
-    b = [_rollup("tomcat", "9.0.95", 5, "portal.ust.edu.ye")]
+    a = [_rollup("tomcat", "9.0.91", 79, "portal.uni-a.example", kev_cves=["CVE-2025-24813"])]
+    b = [_rollup("tomcat", "9.0.95", 5, "portal.uni-a.example")]
     res = scan_diff.diff(a, b)
     assert res.changed_count == 1
     reasons = res.changed[0].reasons
@@ -128,17 +128,17 @@ def test_blocked_host_delta_from_scan_status():
     res = scan_diff.diff(
         [], [],
         a_status={"blocked_hosts": {}},
-        b_status={"blocked_hosts": {"student.alraziuni.edu.ye": "Cloudflare challenge (HTTP 403)"}})
-    assert "student.alraziuni.edu.ye" in res.blocked_new
+        b_status={"blocked_hosts": {"student.uni-b.example": "Cloudflare challenge (HTTP 403)"}})
+    assert "student.uni-b.example" in res.blocked_new
     assert any("Now WAF-blocked" in h for h in res.highlights)
 
 
 def test_blocked_host_cleared_highlight():
     res = scan_diff.diff(
         [], [],
-        a_status={"blocked_hosts": {"student.alraziuni.edu.ye": "Cloudflare (403)"}},
+        a_status={"blocked_hosts": {"student.uni-b.example": "Cloudflare (403)"}},
         b_status={"blocked_hosts": {}})
-    assert res.blocked_gone == ["student.alraziuni.edu.ye"]
+    assert res.blocked_gone == ["student.uni-b.example"]
     assert any("No longer blocked" in h for h in res.highlights)
 
 
@@ -216,7 +216,7 @@ def test_version_rollup_unconfirmed_when_probe_coverage_drops():
     """A version rollup gone in B is unconfirmed when the web probe (httpx)
     didn't run in B — the version may simply not have been disclosed this run."""
     res = scan_diff.diff(
-        [_rollup("tomcat", "9.0.91", 5, "portal.ust.edu.ye")], [],
+        [_rollup("tomcat", "9.0.91", 5, "portal.uni-a.example")], [],
         a_status={"ran": ["httpx", "banner"], "blocked_hosts": {}},
         b_status={"ran": ["banner"], "blocked_hosts": {}})
     assert res.resolved == []

@@ -1,7 +1,7 @@
 """CVE candidate rollup — collapse the version->CVE flood into one finding.
 
 A single disclosed version (e.g. Apache Tomcat 9.0.91) can expand to dozens of
-version-based CVE candidates — 79, in the ust.edu.ye scan — one finding per CVE.
+version-based CVE candidates — 79, in the uni-a.example scan — one finding per CVE.
 That is honest but unreadable, and it overstates the shape of the fact: it is ONE
 version match, not 79 independent findings.
 
