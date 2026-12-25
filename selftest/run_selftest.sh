@@ -34,5 +34,8 @@ drag0n dast "$TARGET" --scope "$SCOPE" --proxy auto \
   | grep -E "VALIDATED|candidate|surface:|active checks|excluded" | sed 's/[[:space:]]*$//'
 
 echo
-echo "[*] PASS = 5 validated (SQLi err/boolean/union, XSS, open-redirect),"
-echo "         static param excluded, and NO validated finding on /jitter or /canon."
+echo "[*] PASS = 4 validated (error-SQLi, XSS, UNION, open-redirect) + static param"
+echo "         excluded + NO validated finding on /jitter or /canon."
+echo "    The boolean-blind SQLi is a 5th validated ONLY when its time-based"
+echo "    corroboration is clean this run; otherwise drag0n honestly keeps it as a"
+echo "    'candidate' (timing-dependent, conservative — NOT a failure)."

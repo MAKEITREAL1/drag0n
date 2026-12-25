@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """drag0n self-test range — a tiny local target for fast, offline iteration.
 
-Run this (python3 drag0n_selftest_target.py), point drag0n at http://127.0.0.1:5000
-with the seed URLs in the README, and you get a deterministic pass/fail in seconds:
+ZERO dependencies: pure Python standard library (http.server), so it runs on any
+Python with nothing to install. Run it (python3 drag0n_selftest_target.py), point
+drag0n at http://127.0.0.1:5000 with the seed URLs in the README, and you get a
+deterministic pass/fail in seconds:
 
   TRUE POSITIVES (drag0n MUST flag these):
     /search?q=   error-based + boolean + UNION + time-based SQL injection
@@ -12,23 +14,20 @@ with the seed URLs in the README, and you get a deterministic pass/fail in secon
   FALSE-POSITIVE TRAPS (drag0n MUST stay silent — these are the engagement bugs):
     /static/app.js?ver=  static asset  -> excluded from injection checks
     /jitter?x=           random latency UNRELATED to the payload + HTML-encoded
-                         reflection -> time-SQLi must NOT validate (jitter), XSS must not
+                         reflection -> time-SQLi must NOT validate, XSS must not
     /canon?p=            value echoed URL-encoded into a canonical <link> with an
-                         unrelated window.location in JS -> the WordPress ?p= trap:
-                         open-redirect and XSS must both stay silent
+                         unrelated window.location in JS -> the WordPress ?p= trap
+    /quotefilter?q=      SQL-error page on ANY quote (balanced or not) -> the
+                         balanced-quote control must downgrade it to candidate
 
-No external network, no Cloudflare, no rate-limit pacing needed — just localhost.
-This is a DELIBERATELY VULNERABLE app: run it only on a loopback interface.
+This is a DELIBERATELY VULNERABLE app: it binds to 127.0.0.1 only.
 """
 import html
 import random
 import re
 import time
-from urllib.parse import quote
-
-from flask import Flask, Response, redirect, request
-
-app = Flask(__name__)
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlparse
 
 _RESULTS = ("<html><body><h1>Results</h1><ul><li>Alpha</li><li>Bravo</li>"
             "<li>Charlie</li></ul>" + "x" * 600 + "</body></html>")
@@ -43,105 +42,106 @@ def _sleep_secs(payload: str):
     return min(int(m.group(1)), 12) if m else None
 
 
-@app.route("/search")
-def search():
-    """Maximally injectable: error-based, boolean-blind, UNION, and time-based."""
-    q = request.args.get("q", "")
+def _search(q: str):
     low = q.lower()
-
-    # time-based: a REAL conditional sleep that scales with the requested seconds
-    secs = _sleep_secs(q)
+    secs = _sleep_secs(q)          # time-based: a real conditional sleep that scales
     if secs is not None:
         time.sleep(secs)
-        return Response(_RESULTS, mimetype="text/html")
-
-    # UNION: reflect the injected constant marker(s) in-band
-    if "union select" in low:
+        return 200, "text/html", _RESULTS
+    if "union select" in low:      # UNION: reflect injected constant marker(s)
         marks = re.findall(r"'([^']+)'", q)
         extra = "".join(f"<li>{html.escape(m)}</li>" for m in marks)
-        return Response(_RESULTS.replace("</ul>", extra + "</ul>"), mimetype="text/html")
-
-    # boolean-blind: contradiction diverges from baseline, tautology matches it
-    if re.search(r"1=2|'1'='2|4==5|'7'='8|\|\|\s*false", low):
-        return Response(_EMPTY, mimetype="text/html")
-    if re.search(r"1=1|'1'='1|4==4|'7'='7|\bor\b\s+1=1|\|\|\s*true", low):
-        return Response(_RESULTS, mimetype="text/html")
-
-    # error-based: an unbalanced quote / breaker surfaces a SQL error string
-    if (q.count("'") % 2 == 1) or ('"' in q) or ("`" in q) or q.endswith("\\"):
-        return Response(_SQLERR % html.escape(q[:40]), mimetype="text/html")
-
-    # baseline + any benign value: stable, deterministic results page
-    return Response(_RESULTS, mimetype="text/html")
+        return 200, "text/html", _RESULTS.replace("</ul>", extra + "</ul>")
+    if re.search(r"1=2|'1'='2|4==5|'7'='8|\|\|\s*false", low):   # boolean contradiction
+        return 200, "text/html", _EMPTY
+    if re.search(r"1=1|'1'='1|4==4|'7'='7|\bor\b\s+1=1|\|\|\s*true", low):  # tautology
+        return 200, "text/html", _RESULTS
+    if (q.count("'") % 2 == 1) or ('"' in q) or ("`" in q) or q.endswith("\\"):  # error-based
+        return 200, "text/html", _SQLERR % html.escape(q[:40])
+    return 200, "text/html", _RESULTS
 
 
-@app.route("/echo")
-def echo():
-    """Reflected XSS: value echoed RAW into an HTML context."""
-    name = request.args.get("name", "")
-    return Response(f"<html><body><h2>Hello {name}</h2></body></html>",
-                    mimetype="text/html")
-
-
-@app.route("/go")
-def go():
-    """Open redirect: param reflected straight into the Location header."""
-    return redirect(request.args.get("url", "/"), code=302)
-
-
-# ------------------------- false-positive traps -------------------------
-
-@app.route("/static/app.js")
-def static_js():
-    """Static asset — is_probably_static() must exclude it from injection checks."""
-    request.args.get("ver", "")
-    return Response("console.log('app');", mimetype="application/javascript")
-
-
-@app.route("/jitter")
-def jitter():
-    """Random latency UNRELATED to the payload (never scales with a sleep value) and
-    an HTML-ENCODED reflection. Time-based SQLi must not validate; XSS must not."""
-    x = request.args.get("x", "")
-    time.sleep(random.uniform(0.0, 0.7))
-    return Response(f"<html><body>You searched: {html.escape(x)}</body></html>",
-                    mimetype="text/html")
-
-
-@app.route("/quotefilter")
-def quotefilter():
-    """A naive input filter / WAF that shows a generic 'SQL error' page on ANY
-    quote — balanced or not. The error is NOT quote-balance dependent, so it is not
-    real injection: the balanced-quote control must downgrade it to a candidate, not
-    validate it."""
-    q = request.args.get("q", "")
+def _quotefilter(q: str):
+    # naive filter: SQL-error page on ANY quote, balanced or not -> NOT real
+    # injection (not quote-balance dependent). The balanced-quote control must
+    # downgrade this to candidate, never validate it.
     if "'" in q or '"' in q:
-        return Response(_SQLERR % "input blocked", mimetype="text/html")
-    return Response(_RESULTS, mimetype="text/html")
+        return 200, "text/html", _SQLERR % "input blocked"
+    return 200, "text/html", _RESULTS
 
 
-@app.route("/canon")
-def canon():
-    """The WordPress ?p= trap: value echoed URL-encoded into a canonical <link>,
-    plus an UNRELATED window.location in inline JS. Open-redirect must not fire
-    (marker not in a redirect sink) and XSS must not (no raw '<')."""
-    p = request.args.get("p", "")
+def _canon(p: str):
+    # WordPress ?p= trap: value echoed URL-encoded into a canonical <link>, plus an
+    # unrelated window.location in inline JS. Open-redirect must not fire (marker not
+    # in a sink); XSS must not (no raw '<').
     body = (f'<html><head>'
             f'<link rel="canonical" href="http://127.0.0.1:5000/?p={quote(p)}">'
             f'</head><body><script>var u = window.location.href;</script>'
             f'Post {html.escape(p)}</body></html>')
-    return Response(body, mimetype="text/html")
+    return 200, "text/html", body
 
 
-@app.route("/")
-def index():
-    return Response(
-        "<html><body>drag0n self-test range. "
-        "TP: /search?q= /echo?name= /go?url= | "
-        "FP traps: /jitter?x= /canon?p= /static/app.js?ver=</body></html>",
-        mimetype="text/html")
+_INDEX = ("<html><body>drag0n self-test range. "
+          "TP: /search?q= /echo?name= /go?url= | "
+          "FP traps: /jitter?x= /canon?p= /quotefilter?q= /static/app.js?ver=</body></html>")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):          # quiet
+        pass
+
+    def _send(self, status, ctype, body, extra_headers=None):
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        path = u.path
+        q = parse_qs(u.query, keep_blank_values=True)
+
+        def g(name):
+            return q.get(name, [""])[0]
+
+        if path == "/search":
+            self._send(*_search(g("q")))
+        elif path == "/quotefilter":
+            self._send(*_quotefilter(g("q")))
+        elif path == "/echo":
+            # reflected XSS: value echoed RAW into HTML
+            self._send(200, "text/html",
+                       f"<html><body><h2>Hello {g('name')}</h2></body></html>")
+        elif path == "/go":
+            # open redirect: param reflected straight into the Location header
+            self._send(302, "text/html", "", {"Location": g("url") or "/"})
+        elif path == "/jitter":
+            # random latency UNRELATED to payload; HTML-encoded reflection
+            time.sleep(random.uniform(0.0, 0.7))
+            self._send(200, "text/html",
+                       f"<html><body>You searched: {html.escape(g('x'))}</body></html>")
+        elif path == "/canon":
+            self._send(*_canon(g("p")))
+        elif path == "/static/app.js":
+            # static asset — is_probably_static() excludes it from injection checks
+            self._send(200, "application/javascript", "console.log('app');")
+        elif path == "/":
+            self._send(200, "text/html", _INDEX)
+        else:
+            self._send(404, "text/html", "<html><body>not found</body></html>")
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", 5000), Handler)   # loopback only
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        srv.shutdown()
 
 
 if __name__ == "__main__":
-    # loopback only — this app is deliberately vulnerable.
-    app.run(host="127.0.0.1", port=5000, threaded=True)
+    main()

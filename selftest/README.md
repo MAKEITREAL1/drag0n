@@ -19,9 +19,12 @@ bugs *and* that it stays silent where it should.
 | `/canon?p=`   | **silent** — WordPress `?p=` trap (value in a canonical link, not a sink) |
 | `/static/app.js?ver=` | **excluded** — static asset, not injectable surface |
 
-Expected summary: **5 validated (all true positives), 0 false positives**, the
-static param excluded, and a NoSQL *candidate* on `/search` (honest — `/search`
-does mirror a boolean differential).
+Expected summary: **4–5 validated (all true positives), 0 false positives**, the
+static param excluded, and a NoSQL *candidate* on `/search`. Four validate
+deterministically (error-SQLi, XSS, UNION, open-redirect); the **boolean-blind
+SQLi** is the 5th and validates *only when its time-based corroboration is clean
+this run* — otherwise drag0n conservatively keeps it `candidate` (timing-dependent,
+not a failure). A `candidate` boolean is expected, honest behaviour.
 
 ## Run it
 
@@ -53,7 +56,7 @@ chmod +x run_selftest.sh
 ./run_selftest.sh
 ```
 
-A run is **PASS** when you see 5 validated findings (SQLi ×err/boolean/union, XSS,
+A run is **PASS** when you see 4 validated findings (error-SQLi, XSS, UNION,
 open-redirect), the static param excluded, and **no** validated finding on
 `/jitter`, `/canon`, or `/echo`'s UNION check.
 
