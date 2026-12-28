@@ -33,8 +33,8 @@ dependencies = [
 [project.optional-dependencies]
 code = ["semgrep>=1.60"]
 tui = ["textual>=0.50"]
-webui = ["fastapi>=0.110", "uvicorn>=0.27"]
-dev = ["pytest>=8.0", "semgrep>=1.60", "textual>=0.50", "fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27"]
+webui = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.9"]
+dev = ["pytest>=8.0", "semgrep>=1.60", "textual>=0.50", "fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27", "python-multipart>=0.0.9"]
 
 [project.scripts]
 drag0n = "drag0n_engine.cli:main"

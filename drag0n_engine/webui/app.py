@@ -8,14 +8,29 @@ surface an allowlist of safe evidence fields).
 """
 from __future__ import annotations
 
+import hmac
 import html
 import json
+import secrets
 import sqlite3
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from .triage import (DEFAULT_DISPOSITION, DISPOSITION_LABEL, DISPOSITIONS,
+                     TriageStore)
+
+# How each analyst disposition is shown — beside, never replacing, the engine tier.
+# Deliberately NOT red: red belongs to the validated tier, and a human "confirm"
+# of a candidate is triage, not proof, so it must never read as a validated badge.
+_DISPOSITION_CSS = {
+    "unreviewed": "#4b5563",
+    "confirmed": "#2563eb",
+    "dismissed": "#6b7280",
+    "needs-info": "#7c3aed",
+}
 
 # ----- tiers: how a finding's trust level is shown (the honesty rails) ----------
 # validated  -> red    : drag0n-confirmed, reproducible proof
@@ -100,6 +115,10 @@ a{{color:#93c5fd}} code{{font-family:ui-monospace,Menlo,monospace;font-size:.82r
 .note{{background:#111827;border:1px solid #1f2937;border-radius:6px;padding:10px 12px;margin:10px 0;font-size:.82rem;color:#9ca3af}}
 .bits{{color:#9ca3af;font-size:.8rem}} .bits span{{display:block}}
 .empty{{color:#6b7280;font-style:italic}}
+form.tri{{display:flex;flex-direction:column;gap:4px;margin-top:6px}}
+form.tri select,form.tri input,form.tri button{{font-size:.78rem;background:#0b0e14;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:3px 6px}}
+form.tri button{{background:#1f2937;cursor:pointer}}
+.disp{{display:inline-block;padding:1px 8px;border-radius:999px;font-size:.7rem;font-weight:700;color:#fff}}
 </style></head><body>
 <header><b>🐉 drag0n</b><a href="/">runs</a><a href="/findings">all findings</a>
 <span style="margin-left:auto;color:#6b7280;font-size:.8rem">read-only · {dbname}</span></header>
@@ -110,16 +129,75 @@ def _esc(x) -> str:
     return html.escape(str(x if x is not None else ""))
 
 
-def create_app(db_path: str = "drag0n_run.db") -> FastAPI:
+def _triage_cell(finding_id: str, current: Optional[dict], token: str) -> str:
+    """Disposition badge + an inline, no-JS form to change it. The badge shows the
+    human disposition only; the engine tier is a separate column and is never
+    overwritten here."""
+    disp = (current or {}).get("disposition", DEFAULT_DISPOSITION)
+    note = (current or {}).get("note", "") or ""
+    color = _DISPOSITION_CSS.get(disp, "#4b5563")
+    opts = "".join(
+        f'<option value="{_esc(d)}"{" selected" if d == disp else ""}>'
+        f'{_esc(DISPOSITION_LABEL[d])}</option>' for d in DISPOSITIONS)
+    return (
+        f'<span class="disp" style="background:{color}">{_esc(DISPOSITION_LABEL.get(disp, disp))}</span>'
+        f'<form class="tri" method="post" action="/triage">'
+        f'<input type="hidden" name="finding_id" value="{_esc(finding_id)}">'
+        f'<input type="hidden" name="token" value="{_esc(token)}">'
+        f'<select name="disposition">{opts}</select>'
+        f'<input type="text" name="note" placeholder="note (optional)" value="{_esc(note)}">'
+        f'<button type="submit">save</button></form>')
+
+
+def _default_triage_path(db_path: str) -> str:
+    p = Path(db_path)
+    return str(p.with_name(p.stem + "_triage.db"))
+
+
+def create_app(db_path: str = "drag0n_run.db", *, triage_db_path: Optional[str] = None,
+               token: Optional[str] = None) -> FastAPI:
     app = FastAPI(title="drag0n web UI", docs_url=None, redoc_url=None)
     dbname = _esc(Path(db_path).name)
+    triage = TriageStore(triage_db_path or _default_triage_path(db_path))
+    # Per-process token guarding every mutating request (CSRF defense for a local
+    # tool). Generated if not supplied; __main__ reads it back to print on startup.
+    launch_token = token or secrets.token_urlsafe(16)
+    app.state.launch_token = launch_token
+    app.state.triage = triage
 
     def page(title: str, body: str) -> HTMLResponse:
         return HTMLResponse(_PAGE.format(title=_esc(title), dbname=dbname, body=body))
 
+    def _token_ok(got: Optional[str]) -> bool:
+        return bool(got) and hmac.compare_digest(str(got), launch_token)
+
     @app.get("/healthz")
     def healthz():
         return JSONResponse({"ok": True, "db_present": _ro_conn(db_path) is not None})
+
+    @app.post("/triage")
+    async def set_triage(request: Request,
+                         finding_id: str = Form(...),
+                         disposition: str = Form(...),
+                         note: str = Form(""),
+                         analyst: str = Form(""),
+                         token: str = Form("")):
+        # HITL + CSRF rail: a disposition is an explicit human action carrying the
+        # page's token. A disposition is triage, never proof — it is stored in the
+        # sidecar and never touches the finding's engine status/tier.
+        if not _token_ok(token):
+            return JSONResponse({"ok": False, "error": "bad or missing token"}, status_code=403)
+        if disposition not in DISPOSITIONS:
+            return JSONResponse({"ok": False, "error": "unknown disposition"}, status_code=400)
+        try:
+            triage.set(finding_id, disposition, note=note, analyst=analyst)
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        # Back to where the analyst was (same-origin referer only), else all findings.
+        ref = request.headers.get("referer", "")
+        base = str(request.base_url).rstrip("/")
+        dest = ref if ref.startswith(base) else "/findings"
+        return RedirectResponse(dest, status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
     def index():
@@ -161,8 +239,10 @@ def create_app(db_path: str = "drag0n_run.db") -> FastAPI:
         head = f"Findings{' — ' + _esc(run_id) if run_id else ''}"
         if not rows:
             return page(head, f'<h2>{head}</h2><div class="empty">No findings match.</div>')
+        disps = triage.all()
         out = [f"<h2>{head} ({len(rows)})</h2>",
-               "<table><tr><th>Tier</th><th>Finding</th><th>Target</th><th>Detail</th></tr>"]
+               "<table><tr><th>Tier</th><th>Finding</th><th>Target</th><th>Detail</th>"
+               "<th>Disposition (human triage)</th></tr>"]
         for r in rows:
             ev = r["evidence"]
             tier = _tier(r["status"], ev)
@@ -176,8 +256,13 @@ def create_app(db_path: str = "drag0n_run.db") -> FastAPI:
                 f'<div class="sev">{_esc(r["severity"])} · {_esc(r["source_tool"])}</div></td>'
                 f'<td>{_esc(r["title"])}</td>'
                 f'<td><code>{_esc(r["target"])}</code></td>'
-                f'<td>{_esc(r.get("description") or "")}{bits_html}</td></tr>')
+                f'<td>{_esc(r.get("description") or "")}{bits_html}</td>'
+                f'<td>{_triage_cell(r["id"], disps.get(r["id"]), launch_token)}</td></tr>')
         out.append("</table>")
+        out.append('<div class="note">Disposition is <b>human triage</b>, kept in a '
+                   'separate sidecar DB — it never changes a finding\'s tier. '
+                   'Confirming a candidate leaves it a candidate; only reproducible '
+                   'proof makes a finding <b>validated</b>.</div>')
         return page(head, "".join(out))
 
     return app
