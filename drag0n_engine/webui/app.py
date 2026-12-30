@@ -13,6 +13,7 @@ import html
 import json
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .triage import (DEFAULT_DISPOSITION, DISPOSITION_LABEL, DISPOSITIONS,
                      TriageStore)
+from .launcher import ScanLauncher, ScanLaunchError, LAUNCHABLE_SUITES
 
 # How each analyst disposition is shown — beside, never replacing, the engine tier.
 # Deliberately NOT red: red belongs to the validated tier, and a human "confirm"
@@ -122,8 +124,15 @@ form.tri button{{background:#1f2937;cursor:pointer}}
 .kill{{background:#7f1d1d;border:1px solid #b91c1c;color:#fecaca;border-radius:6px;padding:8px 12px;margin:10px 0;font-weight:600}}
 .tsum{{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}}
 .tsum .badge{{font-size:.78rem}}
+form.scan{{max-width:640px;display:flex;flex-direction:column;gap:10px;margin:14px 0}}
+form.scan label{{font-size:.85rem;color:#cbd5e1}}
+form.scan input[type=text]{{background:#0b0e14;color:#e5e7eb;border:1px solid #374151;border-radius:5px;padding:8px 10px;font-size:.9rem;width:100%}}
+form.scan .row{{display:flex;gap:8px;align-items:center;font-size:.85rem;color:#cbd5e1}}
+form.scan button{{align-self:flex-start;background:#b91c1c;color:#fff;border:none;border-radius:6px;padding:9px 18px;font-size:.9rem;font-weight:600;cursor:pointer}}
+pre.log{{background:#000;border:1px solid #1f2937;border-radius:6px;padding:12px;overflow:auto;max-height:460px;font-size:.78rem;color:#cbd5e1;white-space:pre-wrap;word-break:break-all}}
+code.cmd{{display:block;background:#000;border:1px solid #1f2937;border-radius:6px;padding:12px;color:#86efac;font-size:.82rem;white-space:pre-wrap;word-break:break-all;margin:8px 0}}
 </style></head><body>
-<header><b>🐉 drag0n</b><a href="/">runs</a><a href="/findings">all findings</a><a href="/traffic">live traffic</a>
+<header><b>🐉 drag0n</b><a href="/">runs</a><a href="/findings">all findings</a><a href="/traffic">live traffic</a><a href="/scan">scan</a>
 <span style="margin-left:auto;color:#6b7280;font-size:.8rem">read-only · {dbname}</span></header>
 <main>{body}</main></body></html>"""
 
@@ -230,16 +239,23 @@ def _audit_time(ts) -> str:
 
 
 def create_app(db_path: str = "drag0n_run.db", *, triage_db_path: Optional[str] = None,
-               token: Optional[str] = None, audit_path: Optional[str] = None) -> FastAPI:
+               token: Optional[str] = None, audit_path: Optional[str] = None,
+               scope_path: Optional[str] = None, enable_scan_launch: bool = False,
+               runs_root: str = "runs") -> FastAPI:
     app = FastAPI(title="drag0n web UI", docs_url=None, redoc_url=None)
     dbname = _esc(Path(db_path).name)
     triage = TriageStore(triage_db_path or _default_triage_path(db_path))
+    launcher = ScanLauncher(scope_path=scope_path, db_path=db_path, runs_root=runs_root)
     # Per-process token guarding every mutating request (CSRF defense for a local
     # tool). Generated if not supplied; __main__ reads it back to print on startup.
     launch_token = token or secrets.token_urlsafe(16)
     app.state.launch_token = launch_token
     app.state.triage = triage
     app.state.audit_path = audit_path
+    app.state.launcher = launcher
+    # Opt-in: the web tier only SPAWNS a scan when explicitly enabled. Off by
+    # default, the /scan page vets the target and shows the exact command instead.
+    app.state.enable_scan_launch = bool(enable_scan_launch)
 
     def page(title: str, body: str, head_extra: str = "") -> HTMLResponse:
         return HTMLResponse(_PAGE.format(title=_esc(title), dbname=dbname, body=body,
@@ -399,5 +415,100 @@ def create_app(db_path: str = "drag0n_run.db", *, triage_db_path: Optional[str] 
                 f'<td>{_esc(e.get("status"))}</td></tr>')
         body.append("</table>")
         return page("live traffic", "".join(body), head_extra=refresh)
+
+    # ----- scan launch (G2 slice 3) -----------------------------------------
+    def _scan_form(msg: str = "", msg_cls: str = "note") -> str:
+        enabled = app.state.enable_scan_launch
+        mode = ("Launching is <b>ENABLED</b> — submitting starts a scan."
+                if enabled else
+                "Launching is <b>off</b> (safe default) — submitting vets the target "
+                "and shows you the exact command to run. Start the server with "
+                "<code>--enable-scan-launch</code> to spawn scans from here.")
+        scope_line = (f"scope: <code>{_esc(scope_path)}</code>" if scope_path
+                      else "<b>no scope configured</b> — pass <code>--scope</code> to launch")
+        parts = ["<h2>Launch a scan</h2>",
+                 f'<div class="note">{mode}<br>{scope_line}</div>']
+        if msg:
+            parts.append(f'<div class="{msg_cls}">{msg}</div>')
+        opts = "".join(f'<option value="{_esc(s)}">{_esc(s)}</option>' for s in LAUNCHABLE_SUITES)
+        parts.append(
+            '<form class="scan" method="post" action="/scan">'
+            f'<input type="hidden" name="token" value="{_esc(launch_token)}">'
+            '<label>Target (must be in scope)'
+            '<input type="text" name="target" placeholder="http://127.0.0.1:5000" required></label>'
+            f'<label>Suite <select name="suite">{opts}</select></label>'
+            '<div class="row"><input type="checkbox" name="confirm" value="yes" required>'
+            'I confirm this target is authorized and in scope.</div>'
+            '<button type="submit">Vet / launch</button></form>')
+        jobs = app.state.launcher.jobs()
+        if jobs:
+            parts.append("<h2>Scans</h2><table><tr><th>Job</th><th>Target</th>"
+                         "<th>Status</th><th>Started</th></tr>")
+            for j in jobs:
+                parts.append(
+                    f'<tr><td><a href="/scan/{_esc(j.id)}">{_esc(j.id)}</a></td>'
+                    f'<td><code>{_esc(j.target)}</code></td>'
+                    f'<td>{_esc(j.status)}</td>'
+                    f'<td>{_esc(time.strftime("%H:%M:%S", time.gmtime(j.started_at)))} UTC</td></tr>')
+            parts.append("</table>")
+        return "".join(parts)
+
+    @app.get("/scan", response_class=HTMLResponse)
+    def scan_form():
+        return page("scan", _scan_form())
+
+    @app.post("/scan")
+    def scan_launch(request: Request, target: str = Form(...), suite: str = Form("dast"),
+                    confirm: str = Form(""), token: str = Form("")):
+        if not _token_ok(token):
+            return JSONResponse({"ok": False, "error": "bad or missing token"}, status_code=403)
+        if confirm != "yes":
+            return page("scan", _scan_form("You must tick the authorization box.", "kill"))
+        if suite not in LAUNCHABLE_SUITES:
+            return page("scan", _scan_form(f"Suite {_esc(suite)} is not launchable here.", "kill"))
+        launcher = app.state.launcher
+        ok, why = launcher.check_target(target)
+        if not ok:
+            # scope/shape refusal — no process, ever
+            return page("scan", _scan_form(
+                f"Refused: <code>{_esc(target)}</code> — {_esc(why)}", "kill"))
+        if not app.state.enable_scan_launch:
+            # safe default: show the vetted, argv-safe command to run manually
+            import shlex
+            cmd = " ".join(shlex.quote(a) for a in launcher.build_argv(target, suite))
+            body = (f'<h2>Vetted — in scope ✓</h2>'
+                    f'<div class="note"><code>{_esc(target)}</code> is in scope. '
+                    'Launching is off, so run this exact command yourself:</div>'
+                    f'<code class="cmd">{_esc(cmd)}</code>'
+                    '<div class="note">Or restart the UI with <code>--enable-scan-launch</code> '
+                    'to start it from here.</div><a href="/scan">← back</a>')
+            return page("scan", body)
+        try:
+            job = launcher.launch(target, suite)
+        except ScanLaunchError as e:
+            return page("scan", _scan_form(f"Refused: {_esc(str(e))}", "kill"))
+        return RedirectResponse(f"/scan/{job.id}", status_code=303)
+
+    @app.get("/scan/{job_id}", response_class=HTMLResponse)
+    def scan_job(job_id: str):
+        job = app.state.launcher.get(job_id)
+        if job is None:
+            return page("scan", '<h2>Scan</h2><div class="empty">No such job.</div>'
+                        '<a href="/scan">← back</a>')
+        refresh = '<meta http-equiv="refresh" content="3">' if job.status == "running" else ""
+        tail = app.state.launcher.log_tail(job)
+        badge = {"running": "#b45309", "done": "#15803d", "failed": "#b91c1c"}.get(job.status, "#4b5563")
+        body = [f'<h2>Scan {_esc(job.id)} '
+                f'<span class="badge" style="background:{badge}">{_esc(job.status)}</span></h2>',
+                f'<div class="note">target <code>{_esc(job.target)}</code> · suite '
+                f'<code>{_esc(job.suite)}</code> · run dir <code>{_esc(job.run_dir)}</code>'
+                + (f' · exit {job.returncode}' if job.returncode is not None else "")
+                + ' · <a href="/findings">findings →</a></div>']
+        if job.status == "running":
+            body.append('<div class="note">Running — this page refreshes every 3s. '
+                        'Findings appear on the dashboard as they are proven.</div>')
+        body.append(f'<pre class="log">{_esc(tail) or "(no output yet)"}</pre>')
+        body.append('<a href="/scan">← back</a>')
+        return page(f"scan {job.id}", "".join(body), head_extra=refresh)
 
     return app

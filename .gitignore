@@ -8,6 +8,7 @@ katana*.txt
 scope*.yaml
 asset-graph*.json
 drag0n_run.db
+*_triage.db
 drag0n_run_artifacts/
 *.sarif
 
