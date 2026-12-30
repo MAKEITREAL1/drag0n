@@ -18,7 +18,9 @@ the network.
 """
 from __future__ import annotations
 
+import http.client
 import os
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -29,6 +31,31 @@ from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
 from ..scope import Scope, ScopeError
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+# Transport failures that a keep-alive/pooled connection can hit transiently —
+# the proxy or target dropped a reused connection under load. These are worth a
+# bounded retry on a fresh connection; the old behaviour (one try → abstain) turned
+# every flaky reset into a spurious "inconclusive".
+_TRANSIENT_ERRORS = (
+    http.client.RemoteDisconnected,   # server closed a kept-alive conn (BadStatusLine)
+    http.client.BadStatusLine,
+    http.client.IncompleteRead,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+)
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """True for a transport drop worth retrying. A TIMEOUT is deliberately NOT
+    transient: elapsed time is the signal the blind-SQLi checks depend on, so a
+    slow/timed-out response must never be silently retried away."""
+    e = exc
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, BaseException):
+        e = e.reason
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return False
+    return isinstance(e, _TRANSIENT_ERRORS)
 
 # Signatures of drag0n's OWN scope proxy refusing a request (vs the target's own
 # 403). A proxy refusal must surface loudly (inconclusive), never be mistaken for
@@ -147,6 +174,8 @@ def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] =
     rate = max(1, int(getattr(scope.limits, "rate_limit_per_host", 5) or 5))
     min_interval = 1.0 / rate
     last = {"t": 0.0}
+    # Bounded retries on transient transport drops (idempotent methods only).
+    max_retries = max(0, int(os.getenv("DRAG0N_DAST_RETRIES", "2")))
 
     def send(method: str, url: str, *, headers: Optional[dict] = None,
              data: Optional[bytes] = None, allow_state_changing: bool = False) -> Resp:
@@ -165,30 +194,43 @@ def make_sender(scope: Scope, timeout: int = 15, extra_headers: Optional[dict] =
         merged = dict(base_headers)
         merged.update(headers or {})   # per-request headers win over identity defaults
         req = urllib.request.Request(url, method=m, data=data, headers=merged)
-        t0 = time.monotonic()
-        try:
-            with opener.open(req, timeout=timeout) as fh:
-                raw = fh.read(2_000_000)   # cap body; we only need signatures/markers
-                body = raw.decode("utf-8", "replace")
-                return Resp(status=fh.status, headers=dict(fh.headers), body=body,
-                            elapsed=time.monotonic() - t0, url=url, ok=True)
-        except urllib.error.HTTPError as e:
-            # An HTTP error status is still a real response we can analyze.
-            body = ""
+
+        # Retry a transient transport drop on a fresh connection, but ONLY for
+        # idempotent methods (a state-changing request is never silently re-sent)
+        # and NEVER for a timeout (its elapsed time is signal, not noise).
+        safe = m in _SAFE_METHODS
+        attempt = 0
+        while True:
+            t0 = time.monotonic()
             try:
-                body = e.read(2_000_000).decode("utf-8", "replace")
-            except Exception:
-                pass
-            if _is_proxy_refusal(e.code, body):
-                # Our own scope proxy refused this host — loud, never a silent
-                # "auth-blocked"/"clean". Means proxy misconfig or truly off-scope.
-                return Resp(status=e.code, url=url, ok=False,
-                            error="scope proxy refused this host (out of scope / proxy misconfig)",
-                            elapsed=time.monotonic() - t0)
-            return Resp(status=e.code, headers=dict(e.headers or {}), body=body,
-                        elapsed=time.monotonic() - t0, url=url, ok=True)
-        except Exception as e:                      # network/timeout/blocked -> abstain
-            return Resp(url=url, ok=False, error=str(e)[:200],
-                        elapsed=time.monotonic() - t0)
+                with opener.open(req, timeout=timeout) as fh:
+                    raw = fh.read(2_000_000)   # cap body; we only need signatures/markers
+                    body = raw.decode("utf-8", "replace")
+                    return Resp(status=fh.status, headers=dict(fh.headers), body=body,
+                                elapsed=time.monotonic() - t0, url=url, ok=True)
+            except urllib.error.HTTPError as e:
+                # An HTTP error status is still a real response we can analyze.
+                body = ""
+                try:
+                    body = e.read(2_000_000).decode("utf-8", "replace")
+                except Exception:
+                    pass
+                if _is_proxy_refusal(e.code, body):
+                    # Our own scope proxy refused this host — loud, never a silent
+                    # "auth-blocked"/"clean". Means proxy misconfig or truly off-scope.
+                    return Resp(status=e.code, url=url, ok=False,
+                                error="scope proxy refused this host (out of scope / proxy misconfig)",
+                                elapsed=time.monotonic() - t0)
+                return Resp(status=e.code, headers=dict(e.headers or {}), body=body,
+                            elapsed=time.monotonic() - t0, url=url, ok=True)
+            except Exception as e:                  # network/timeout/blocked -> abstain
+                if safe and attempt < max_retries and _is_transient(e):
+                    attempt += 1
+                    time.sleep(min(0.2 * (2 ** (attempt - 1)), 1.0))  # 0.2s, 0.4s, …
+                    continue
+                err = str(e)[:200]
+                if attempt:
+                    err = f"{err} (after {attempt} retr{'y' if attempt == 1 else 'ies'})"
+                return Resp(url=url, ok=False, error=err, elapsed=time.monotonic() - t0)
 
     return send

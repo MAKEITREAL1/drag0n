@@ -344,6 +344,15 @@ class Scope:
         if not target:
             return False, "empty target"
 
+        # Argument-injection hardening (S2): no legitimate host, URL, path, or image
+        # ref begins with '-', but an underlying CLI (nuclei/httpx/naabu/katana …)
+        # could read such a target as a flag. Refuse it here — the single gate every
+        # adapter's target passes through — so it can never reach any argv.
+        if target.startswith("-"):
+            return False, "target may not begin with '-' (argument-injection guard)"
+        if any(ord(c) < 0x20 for c in target):
+            return False, "target contains control characters"
+
         # A filesystem path (white-box scan target)?
         if looks_like_path(target):
             return self._check_path(target)
